@@ -1,0 +1,44 @@
+# Events consumer (the "1 worker") — subscribes to prediction_events,
+# keeps per-ticker rolling stats, serves /stats/{ticker} on :8001.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quant-ai-consumer
+  namespace: quant-ai
+  labels:
+    app: quant-ai-consumer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: quant-ai-consumer
+  template:
+    metadata:
+      labels:
+        app: quant-ai-consumer
+    spec:
+      containers:
+        - name: consumer
+          image: REPLACE_ME_ECR/quant-ai-consumer:eks-thin
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8001
+              name: http
+          env:
+            - name: BROKER_BACKEND
+              value: "kafka"
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: "kafka:9092"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8001
+            initialDelaySeconds: 15
+            periodSeconds: 30

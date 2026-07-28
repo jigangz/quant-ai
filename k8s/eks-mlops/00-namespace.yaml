@@ -1,0 +1,9 @@
+# EKS full-managed-services slice: every pluggable backend pointed at REAL AWS —
+# SQS (training queue) + S3 (model artifacts) + SNS (notifications) + Lambda
+# (notify-forwarder → Discord) + Kafka on EKS. Torn down after evidence capture.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: quant-ai
+  labels:
+    purpose: eks-mlops-slice

@@ -1,0 +1,32 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "SQS",
+      "Effect": "Allow",
+      "Action": ["sqs:*"],
+      "Resource": "arn:aws:sqs:us-west-2:ACCOUNT_ID:quant-ai-*"
+    },
+    {
+      "Sid": "SNS",
+      "Effect": "Allow",
+      "Action": ["sns:Publish", "sns:CreateTopic", "sns:GetTopicAttributes"],
+      "Resource": "arn:aws:sns:us-west-2:ACCOUNT_ID:quant-ai-*"
+    },
+    {
+      "Sid": "S3",
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:GetObject", "s3:ListBucket", "s3:DeleteObject"],
+      "Resource": [
+        "arn:aws:s3:::quant-ai-artifacts-ACCOUNT_ID-uswest2",
+        "arn:aws:s3:::quant-ai-artifacts-ACCOUNT_ID-uswest2/*"
+      ]
+    },
+    {
+      "Sid": "Lambda",
+      "Effect": "Allow",
+      "Action": ["lambda:InvokeFunction"],
+      "Resource": "arn:aws:lambda:us-west-2:ACCOUNT_ID:function:quant-ai-*"
+    }
+  ]
+}

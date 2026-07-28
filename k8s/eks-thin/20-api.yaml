@@ -1,0 +1,76 @@
+# API service — image comes from ECR; runbook replaces REPLACE_ME_ECR before apply.
+# Env is inlined and self-contained: kafka broker on, everything else in-memory/local
+# so the slice needs no Postgres/Redis/Supabase.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quant-ai-api
+  namespace: quant-ai
+  labels:
+    app: quant-ai-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: quant-ai-api
+  template:
+    metadata:
+      labels:
+        app: quant-ai-api
+    spec:
+      containers:
+        - name: api
+          image: REPLACE_ME_ECR/quant-ai:eks-thin
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8000
+              name: http
+          env:
+            - name: BROKER_BACKEND
+              value: "kafka"
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: "kafka:9092"
+            - name: QUEUE_BACKEND
+              value: "memory"
+            - name: CACHE_BACKEND
+              value: "memory"
+            - name: NOTIFY_BACKEND
+              value: "memory"
+            - name: FUNCTIONS_BACKEND
+              value: "local"
+            - name: STORAGE_BACKEND
+              value: "local"
+            - name: STORAGE_LOCAL_PATH
+              value: "/tmp/artifacts"
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1536Mi
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 20
+            periodSeconds: 30
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: quant-ai-api
+  namespace: quant-ai
+spec:
+  # ClusterIP + kubectl port-forward for the demo — no LoadBalancer cost.
+  selector:
+    app: quant-ai-api
+  ports:
+    - port: 8000
+      targetPort: 8000

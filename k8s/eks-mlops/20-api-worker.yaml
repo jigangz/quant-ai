@@ -1,0 +1,118 @@
+# API + SQS training worker as a two-container pod.
+# Why a sidecar: the model registry rides DATABASE_URL (sqlite). A shared
+# emptyDir + one sqlite file makes worker-trained models instantly loadable by
+# the API for /predict — while the worker still consumes REAL SQS, uploads
+# artifacts to REAL S3, and publishes completion events to REAL SNS.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quant-ai-api
+  namespace: quant-ai
+  labels:
+    app: quant-ai-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: quant-ai-api
+  template:
+    metadata:
+      labels:
+        app: quant-ai-api
+    spec:
+      volumes:
+        - name: shared-data
+          emptyDir: {}
+      containers:
+        - name: api
+          image: REPLACE_ME_ECR/quant-ai:mlops
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8000
+              name: http
+          envFrom:
+            - configMapRef:
+                name: quant-ai-mlops-config
+            - secretRef:
+                name: aws-creds
+          volumeMounts:
+            - name: shared-data
+              mountPath: /data
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1536Mi
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 20
+            periodSeconds: 30
+        - name: worker
+          image: REPLACE_ME_ECR/quant-ai:mlops
+          imagePullPolicy: Always
+          command: ["python", "-m", "app.workers.sqs_worker"]
+          envFrom:
+            - configMapRef:
+                name: quant-ai-mlops-config
+            - secretRef:
+                name: aws-creds
+          volumeMounts:
+            - name: shared-data
+              mountPath: /data
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: quant-ai-api
+  namespace: quant-ai
+spec:
+  selector:
+    app: quant-ai-api
+  ports:
+    - port: 8000
+      targetPort: 8000
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: quant-ai-mlops-config
+  namespace: quant-ai
+data:
+  # broker: Kafka on EKS
+  BROKER_BACKEND: "kafka"
+  KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+  # queue: REAL AWS SQS (quant-ai-training)
+  QUEUE_BACKEND: "sqs"
+  # notifications: REAL AWS SNS (quant-ai-training topic → Lambda → Discord)
+  NOTIFY_BACKEND: "sns"
+  # Lambda's real-deployment proof is the SNS-triggered quant-ai-notify-forwarder
+  # (SNS → Lambda → Discord, verified). quant-ai's own function abstraction stays
+  # local so the API never calls the 4 undeployed quant-ai-* functions.
+  FUNCTIONS_BACKEND: "local"
+  # storage: REAL S3 for model artifacts
+  STORAGE_BACKEND: "s3"
+  S3_BUCKET: "quant-ai-artifacts-ACCOUNT_ID-uswest2"
+  AWS_REGION: "us-west-2"
+  DATABASE_URL: "sqlite:////data/quant.db"
+  # Registry + local artifacts must live on the shared volume, not each
+  # container's private layer — otherwise the API can't see what the worker
+  # trained (LocalModelRegistry keys off STORAGE_LOCAL_PATH, not DATABASE_URL).
+  STORAGE_LOCAL_PATH: "/data/artifacts"
+  CACHE_BACKEND: "memory"

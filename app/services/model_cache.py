@@ -119,7 +119,20 @@ class ModelCache:
             except Exception as e:
                 logger.warning(f"DB blob load failed for {model_id}: {e}")
 
-        # 2) Fallback: local artifact dir (dev models / pre-migration rows)
+        # 2) Object store (S3 when STORAGE_BACKEND=s3) — lets a replica that
+        #    never ran the training job serve predictions for this model.
+        try:
+            from app.infra.storage import get_artifact_store
+
+            blob = get_artifact_store().get(model_id)
+            if blob:
+                model = model_class.from_zip_bytes(blob)
+                logger.info(f"Loaded model from artifact store: {model_id}")
+                return model
+        except Exception as e:
+            logger.warning(f"Artifact store load failed for {model_id}: {e}")
+
+        # 3) Fallback: local artifact dir (dev models / pre-migration rows)
         model_path = record.artifact_path
         if not model_path or not Path(model_path).exists():
             logger.warning(f"No usable artifact for model: {model_id}")

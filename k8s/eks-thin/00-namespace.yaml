@@ -1,0 +1,9 @@
+# EKS thin slice — proves the Kafka/K8s claim on managed AWS EKS, then torn down.
+# Scope: API + Kafka (KRaft, single node) + 1 events consumer. No Postgres/Redis
+# (DATABASE_URL defaults to sqlite in-memory; QUEUE/CACHE_BACKEND=memory).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: quant-ai
+  labels:
+    purpose: eks-thin-slice

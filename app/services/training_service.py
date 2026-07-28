@@ -319,6 +319,18 @@ class TrainingService:
                 model.save(model_path)
                 logger.info(f"Model saved to: {model_path}")
 
+                # Also push the artifact to the durable store (S3 when
+                # STORAGE_BACKEND=s3) so a replica that never saw this
+                # training run can still load the model.
+                try:
+                    from app.infra.storage import get_artifact_store
+
+                    uri = get_artifact_store().put(model_id, model.to_zip_bytes())
+                    if uri:
+                        logger.info(f"Artifact published: {uri}")
+                except Exception as e:
+                    logger.warning(f"Artifact publish failed (model still local): {e}")
+
             training_time = time.time() - start_time
 
             return TrainResult(
