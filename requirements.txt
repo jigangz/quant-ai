@@ -5,13 +5,14 @@ pydantic-settings>=2.0
 eval_type_backport>=0.2.0  # PEP 604 type syntax support for Python 3.9
 
 # Data
-pandas>=2.0
+pandas==2.3.3
 yfinance>=0.2.0
-numpy>=1.24.0
+numpy==2.3.5
 
-# ML (core)
-scikit-learn>=1.3.0
-joblib>=1.3.0
+# ML (core). Stored models are pickles: the server has to run the versions they were trained and tested with,
+# so change these and xgboost/lightgbm in requirements-prod.txt together with the models (scripts/seed_demo_models.py).
+scikit-learn==1.8.0
+joblib==1.5.3
 optuna>=3.0.0
 
 # Database

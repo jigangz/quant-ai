@@ -1,98 +1,88 @@
-"""Seed the model_registry with a few real trained models — TEMPORARY.
+"""Train the models of the site and put them into the live registry, in place of the ones that are there.
 
-Why this exists: prod's SUPABASE_KEY is a *publishable* (anon) key, so the
-backend's REST writes to model_registry are blocked by row-level security
-(error 42501). Until Render's key is swapped for a secret/service_role key,
-POST /train cannot register models. This script trains real models locally
-and writes the registry rows via the DATABASE_URL super-user connection
-(which bypasses RLS), so the Leaderboard has content.
+    python -m scripts.seed_demo_models            # train, then publish
+    python -m scripts.seed_demo_models --dry-run  # train and list, publish nothing
 
-Limitation: model *artifacts* (.pkl) live on the local disk here, not in
-Supabase Storage — so prod can serve the Leaderboard (registry metadata)
-but cannot run live predictions against these rows. Full demo (Dashboard
-prediction + Portfolio promotion) needs the secret key + STORAGE_BACKEND
-=supabase + promotion persisted to the DB. See progress.md.
+They are trained on this computer by the same calls the recording is made with (build_demo_snapshot.train), in a
+throw-away registry, and then copied into the database DATABASE_URL names: rows into model_registry and artifacts into
+model_artifacts, because the free server loses its disk with every restart. A free server is also too small to train them.
 
-Usage:  python -m scripts.seed_demo_models
-Idempotent-ish: deletes any prior rows with the same model id before insert.
+Models of the same kinds that were active before are archived, not deleted. The ranking model stays as it is, it has its
+own script (train_and_publish_xs.py). A running server remembers the promoted model: restart it, or promote it once more
+over the API.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
-import logging
 import os
+import tempfile
+from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 from sqlalchemy import create_engine, text
 
-load_dotenv(override=True)
-logging.disable(logging.WARNING)
+from scripts.build_demo_snapshot import ROOT, quiet_environment, train
 
-from app.services.training_service import TrainingService, TrainRequest  # noqa: E402
-from scripts.demo_models import JOBS  # noqa: E402
-
-_INSERT = text(
-    """INSERT INTO model_registry
-    (id,name,model_type,version,status,label_type,horizon_days,tickers,
-     feature_groups,feature_names,n_features,train_samples,val_samples,
-     test_samples,train_date_range,metrics,extras,artifact_path,storage_backend)
-    VALUES (:id,:name,:mt,1,'active',:lt,5,:tk,:fg,:fn,:nf,:tr,:vl,:ts,:dr,
-            cast(:metrics as jsonb), cast(:extras as jsonb), :ap,'local')"""
-)
+COLUMNS = ["id", "name", "model_type", "version", "status", "label_type", "horizon_days", "tickers", "feature_groups",
+           "feature_names", "n_features", "train_samples", "val_samples", "test_samples", "train_date_range", "metrics",
+           "extras", "artifact_path", "storage_backend", "created_at", "updated_at"]
+JSON = {"metrics", "extras"}
 
 
-def main() -> None:
-    engine = create_engine(os.environ["DATABASE_URL"])
-    svc = TrainingService()
-    seeded = []
+def publish(engine, models: list[dict], blobs: dict[str, bytes], promoted: str) -> int:
+    """Swap the models in one transaction, so the site never sees none or both. Returns how many were archived."""
+    values = ", ".join(f"cast(:{c} as jsonb)" if c in JSON and engine.dialect.name == "postgresql" else f":{c}" for c in COLUMNS)
+    kinds = sorted({m["label_type"] for m in models})
+    named = {f"kind{i}": kind for i, kind in enumerate(kinds)}
+    with engine.begin() as con:
+        archived = con.execute(text(
+            "update model_registry set status = 'archived', is_promoted = false "
+            f"where status = 'active' and label_type in ({', '.join(f':{k}' for k in named)})"), named).rowcount
+        for m in models:
+            row = {c: json.dumps(m[c]) if c in JSON else m[c] for c in COLUMNS}
+            row["artifact_path"] = f"artifacts/{m['id']}"  # the public API shows it: no path of this computer
+            con.execute(text(f"insert into model_registry ({', '.join(COLUMNS)}) values ({values})"), row)
+            con.execute(text("insert into model_artifacts (model_id, blob) values (:id, :blob)"),
+                        {"id": m["id"], "blob": blobs[m["id"]]})
+        con.execute(text("update model_registry set is_promoted = true where id = :id"), {"id": promoted})
+    return archived
 
-    for job in JOBS:
-        label_type, model_type = job["label_type"], job["model_type"]
-        res = svc.train(TrainRequest(**job))
-        if not getattr(res, "success", True) or not getattr(res, "model_id", None):
-            print(f"  skip {label_type}/{model_type}: training produced no model")
-            continue
 
-        row = dict(
-            id=res.model_id,
-            name=f"{model_type}_{label_type}",
-            mt=res.model_type,
-            lt=label_type,
-            tk=res.tickers,
-            fg=res.feature_groups,
-            fn=res.feature_names,
-            nf=res.n_features,
-            tr=res.train_samples,
-            vl=res.val_samples,
-            ts=res.test_samples,
-            dr=list(res.train_date_range),
-            metrics=json.dumps(res.metrics),
-            extras=json.dumps({}),
-            ap=res.model_path or "local",
-        )
-        with engine.begin() as c:
-            c.execute(text("DELETE FROM model_registry WHERE id=:id"), {"id": res.model_id})
-            c.execute(_INSERT, row)
-        # Persist the artifact blob so prod (stateless) can load + predict
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+    live = os.environ.get("DATABASE_URL") or dotenv_values(ROOT / ".env").get("DATABASE_URL")
+    if not args.dry_run and not live:
+        print("DATABASE_URL is not set")
+        return 1
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        work = Path(tmp)
+        quiet_environment(work)
+        from fastapi.testclient import TestClient
+
+        from app.main import app
         from app.ml.models.base import zip_model_dir
-        blob = zip_model_dir(res.model_path)
-        with engine.begin() as c:
-            c.execute(
-                text(
-                    "INSERT INTO model_artifacts (model_id, blob) VALUES (:i,:b) "
-                    "ON CONFLICT (model_id) DO UPDATE SET blob = EXCLUDED.blob"
-                ),
-                {"i": res.model_id, "b": blob},
-            )
-        primary = res.metrics.get("test_auc") if label_type != "volatility" else res.metrics.get("test_qlike")
-        print(f"  seeded {label_type:11} {model_type:9} {res.model_id}  primary={primary}")
-        seeded.append(res.model_id)
 
-    with engine.connect() as c:
-        n = c.execute(text("SELECT count(*) FROM model_registry")).scalar()
-    print(f"\nDone. {len(seeded)} models seeded; registry now has {n} row(s).")
+        with TestClient(app, raise_server_exceptions=False) as client:
+            train(client)
+            promoted = client.get("/models/promoted").json()["promoted_id"]
+        models = list(json.loads((work / "artifacts" / "registry" / "models.json").read_text(encoding="utf-8")).values())
+        blobs = {m["id"]: zip_model_dir(m["artifact_path"]) for m in models}
+
+    for m in models:
+        shown = {k: round(v, 3) for k, v in m["metrics"].items() if k in ("test_auc", "test_logloss", "test_qlike", "test_r2", "cv_auc_mean")}
+        print(f"  {m['label_type']:<11} {m['model_type']:<9} {m['id']}  {len(blobs[m['id']]) // 1024} KB  {shown}"
+              f"{'  <- promoted' if m['id'] == promoted else ''}")
+    if args.dry_run:
+        return 0
+    archived = publish(create_engine(live, connect_args={"prepare_threshold": None}), models, blobs, promoted)
+    print(f"{len(models)} models are live, {archived} older ones archived")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
