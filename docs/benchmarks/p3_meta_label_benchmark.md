@@ -1,9 +1,9 @@
-# V4 Pivot · Phase 3 · Meta-Labeling Backend Benchmark
+# Meta-labeling benchmark
 
-**Run date**: 2026-04-24T06:22:49+00:00
+**Run date**: 2026-12-27T12:44:33+00:00
 **Primary**: rsi_strategy (rule-based, default params)
-**Barrier**: TP = 2 × σ, SL = 1 × σ, timeout = 5 days, vol_source = realized_sigma (20d rolling)
-**CV**: Purged K-Fold, n_splits=5, embargo=1% (López de Prado Ch.7)
+**Barrier**: TP = 2 × σ, SL = 1 × σ, timeout = 5 days, σ = daily volatility of the last 20 days
+**CV**: Purged K-Fold, n_splits=5, embargo=1% (López de Prado, *Advances in Financial Machine Learning*, ch. 7)
 **Data window**: 730 days yfinance daily bars
 **Meta-model**: XGBoost classifier, default params
 
@@ -11,17 +11,13 @@
 
 | ticker | events | balance (✓/✗) | CV AUC (μ±σ) | precision@50% | E[R\|trade] | hit-rate | folds | time |
 |---|---|---|---|---|---|---|---|---|
-| AAPL | 492 | 250/242 | 0.420 ± 0.082 | 0.421 | -0.047 | 0.421 | 5 | 2.74s |
-| MSFT | 483 | 220/263 | 0.619 ± 0.061 | 0.549 | +0.020 | 0.549 | 5 | 0.46s |
-| GOOGL | 486 | 245/241 | 0.607 ± 0.095 | 0.619 | +0.020 | 0.619 | 5 | 0.47s |
+| AAPL | 491 | 197/294 | 0.618 ± 0.052 | 0.512 | +0.359 | 0.512 | 5 | 4.25s |
+| MSFT | 493 | 156/337 | 0.511 ± 0.047 | 0.187 | -0.446 | 0.187 | 5 | 1.48s |
+| GOOGL | 464 | 178/286 | 0.500 ± 0.099 | 0.428 | +0.224 | 0.428 | 5 | 1.08s |
 
-## Interpretation
+## How to read this
 
-- **CV AUC ~0.55-0.65** is typical for meta-labeling on rule triggers — the meta-model has a narrow slice (one signal = one row), so sample size caps how sharp the classifier can be.
-- **Precision-at-50% > 0.55** means the meta-model filters noise: when it says "trade", the primary was right >55% of the time. That's the whole point of López de Prado meta-labeling.
-- **E[R | trade] > 0** (even +0.1) shows the meta-model's "trade" recommendations carry positive expected R. Combined with half-Kelly sizing in Paper Trading, this is a live signal quality system.
-- **Small event counts** are a real constraint — rsi_strategy triggers maybe 100-200 times on a 2-year window for a liquid stock. Longer windows + more strategies (multi-primary meta-ensemble) are natural v2 extensions.
-
-## Honest framing for interview / portfolio
-
-This is Prado-rigorous backend infra: triple-barrier with dynamic vol-scaled barriers, Purged K-Fold with embargo, dual primary source (rules + ML direction). The numbers above will move as we tune primary strategies and add features. What matters is the methodology isn't fake: this is how Renaissance-style signal filtering actually works (Ch.3 in *Advances in Financial Machine Learning*).
+- One row of training data is one signal of the strategy, labelled by what the trade would have hit first: its target (+2R), its stop (-1R) or the time limit. The barriers are multiples of the stock's daily volatility at that moment.
+- With a target twice as far away as the stop, a trade breaks even at one win in three. A hit rate below one half is normal.
+- E[R | trade] is what the trades the meta-model would have taken made on average, in multiples of the risk, before costs.
+- An AUC around 0.5 means the model cannot tell good signals from bad ones. A few hundred signals per stock cannot settle a difference of a few hundredths: see the spread over the folds.

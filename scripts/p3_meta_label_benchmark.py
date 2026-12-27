@@ -40,6 +40,7 @@ def main(tickers=("AAPL", "MSFT", "GOOGL")) -> None:
                     cv_n_splits=5, cv_embargo_pct=0.01,
                     model_type="xgboost", search_mode="default",
                     lookback_days=730, feature_group="ta_basic",
+                    keep=False,
                 )
                 result = train_meta_label_model(req)
                 elapsed = time.time() - t0
@@ -75,12 +76,12 @@ def main(tickers=("AAPL", "MSFT", "GOOGL")) -> None:
 def _render_markdown(rows: list[dict]) -> str:
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     lines = [
-        "# V4 Pivot · Phase 3 · Meta-Labeling Backend Benchmark",
+        "# Meta-labeling benchmark",
         "",
         f"**Run date**: {now}",
         "**Primary**: rsi_strategy (rule-based, default params)",
-        "**Barrier**: TP = 2 × σ, SL = 1 × σ, timeout = 5 days, vol_source = realized_sigma (20d rolling)",
-        "**CV**: Purged K-Fold, n_splits=5, embargo=1% (López de Prado Ch.7)",
+        "**Barrier**: TP = 2 × σ, SL = 1 × σ, timeout = 5 days, σ = daily volatility of the last 20 days",
+        "**CV**: Purged K-Fold, n_splits=5, embargo=1% (López de Prado, *Advances in Financial Machine Learning*, ch. 7)",
         "**Data window**: 730 days yfinance daily bars",
         "**Meta-model**: XGBoost classifier, default params",
         "",
@@ -102,38 +103,17 @@ def _render_markdown(rows: list[dict]) -> str:
             f"{r['precision_at_50']:.3f} | {r['expected_R_when_trade']:+.3f} | "
             f"{r['hit_rate_when_trade']:.3f} | {r['folds_used']} | {r['train_time_s']}s |"
         )
-    lines.append("")
-    lines.append("## Interpretation")
-    lines.append("")
-    lines.append(
-        "- **CV AUC ~0.55-0.65** is typical for meta-labeling on rule triggers — "
-        "the meta-model has a narrow slice (one signal = one row), so sample size "
-        "caps how sharp the classifier can be."
-    )
-    lines.append(
-        "- **Precision-at-50% > 0.55** means the meta-model filters noise: when it "
-        "says \"trade\", the primary was right >55% of the time. That's the whole "
-        "point of López de Prado meta-labeling."
-    )
-    lines.append(
-        "- **E[R | trade] > 0** (even +0.1) shows the meta-model's \"trade\" recommendations "
-        "carry positive expected R. Combined with half-Kelly sizing in Paper Trading, "
-        "this is a live signal quality system."
-    )
-    lines.append(
-        "- **Small event counts** are a real constraint — rsi_strategy triggers maybe "
-        "100-200 times on a 2-year window for a liquid stock. Longer windows + more "
-        "strategies (multi-primary meta-ensemble) are natural v2 extensions."
-    )
-    lines.append("")
-    lines.append(
-        "## Honest framing for interview / portfolio\n\n"
-        "This is Prado-rigorous backend infra: triple-barrier with dynamic vol-scaled "
-        "barriers, Purged K-Fold with embargo, dual primary source (rules + ML direction). "
-        "The numbers above will move as we tune primary strategies and add features. "
-        "What matters is the methodology isn't fake: this is how Renaissance-style "
-        "signal filtering actually works (Ch.3 in *Advances in Financial Machine Learning*)."
-    )
+    lines += [
+        "",
+        "## How to read this",
+        "",
+        "- One row of training data is one signal of the strategy, labelled by what the trade would have hit first: its target (+2R), "
+        "its stop (-1R) or the time limit. The barriers are multiples of the stock's daily volatility at that moment.",
+        "- With a target twice as far away as the stop, a trade breaks even at one win in three. A hit rate below one half is normal.",
+        "- E[R | trade] is what the trades the meta-model would have taken made on average, in multiples of the risk, before costs.",
+        "- An AUC around 0.5 means the model cannot tell good signals from bad ones. A few hundred signals per stock cannot settle a "
+        "difference of a few hundredths: see the spread over the folds.",
+    ]
     return "\n".join(lines) + "\n"
 
 

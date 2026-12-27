@@ -1,7 +1,6 @@
 # Quant AI — Distributed Architecture
 
-This document explains the distributed systems aspects of Quant AI.
-It's written for interviewers and for myself, six months from now.
+This document explains the distributed systems aspects of Quant AI, for whoever has to work on it next.
 
 ## System diagram
 

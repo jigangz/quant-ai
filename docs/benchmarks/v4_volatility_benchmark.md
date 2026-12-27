@@ -56,7 +56,7 @@ Compare 5 model families on two targets: **direction** (baseline classification)
 1. Infrastructure works: 5 models × 2 targets trained and evaluated end-to-end with correct metrics
 2. Pipeline returns honest numbers — no look-ahead bias, no data leakage
 3. Next step (not in P1 scope): run Optuna on vol target; add volatility-aware features (implied vol from yfinance options, VIX, cross-section stats); extend data window to 5y+
-4. For resume/interview: the **honest reporting** ("vol barely beats mean, direction is chance") is itself a strong signal of methodological rigor. Any story that claims "my model predicts stocks at 80% accuracy" is either cheating (leakage) or a fantasy.
+4. Later (Dec 2026) the volatility features were made relative and the data longer, which is what made the difference: [comparison](relative_features.md)
 
 ## Notes
 
