@@ -46,6 +46,24 @@ describe("LeaderboardPage", () => {
     expect(rows[0]?.textContent).toMatch(/Direction Model 1/);
   });
 
+  it("shows how the forecasts turned out next to always saying up", async () => {
+    client.getModelAccuracy.mockImplementation(async (id) => ({
+      stats: id === "m1" ? { resolved: 120, pending: 30, hit_rate: 0.55, base_rate: 0.571 } : { resolved: 0, pending: 10, hit_rate: null },
+    }));
+    render(<MemoryRouter><LeaderboardPage /></MemoryRouter>, { wrapper: makeQueryWrapper() });
+    expect(await screen.findByText("55%")).toBeInTheDocument();
+    expect(screen.getByText("of 120, always up: 57%")).toBeInTheDocument();
+    expect(screen.getByText("10 forecasts, not over yet")).toBeInTheDocument();
+  });
+
+  it("shows how far the volatility forecasts were off", async () => {
+    client.getModelAccuracy.mockResolvedValue({ stats: { resolved: 60, pending: 0, hit_rate: null, base_rate: null, mae: 0.0624 } });
+    render(<MemoryRouter><LeaderboardPage /></MemoryRouter>, { wrapper: makeQueryWrapper() });
+    fireEvent.click(screen.getByText(/volatility/i));
+    expect((await screen.findAllByText("±6.2 points")).length).toBeGreaterThan(0);
+    expect(screen.getByText("Live error (30d)")).toBeInTheDocument();
+  });
+
   it("switches tab to volatility on click and re-queries", async () => {
     render(<MemoryRouter><LeaderboardPage /></MemoryRouter>, { wrapper: makeQueryWrapper() });
     fireEvent.click(screen.getByText(/volatility/i));

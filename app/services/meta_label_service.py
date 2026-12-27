@@ -118,6 +118,15 @@ def _realized_sigma(ohlc: pd.DataFrame, window: int = 20) -> pd.Series:
     return returns.rolling(window=window, min_periods=window // 2).std() * np.sqrt(252)
 
 
+def label_trades(
+    ohlc: pd.DataFrame, signals: pd.Series, vol_series: pd.Series, tp_k: float, sl_k: float, timeout_days: int,
+    strengths: Optional[pd.Series] = None,
+) -> pd.DataFrame:
+    """What came of every signal. The barriers are multiples of a day's move, and vol_series is annualized."""
+    return triple_barrier_events(ohlc, signals, vol_series / np.sqrt(252), tp_k=tp_k, sl_k=sl_k, timeout_days=timeout_days,
+                                 signal_strengths=strengths)
+
+
 # ---- Model training ----
 
 def _fit_meta_model(
@@ -225,12 +234,8 @@ def train_meta_label_model(req: MetaLabelTrainRequest) -> dict[str, Any]:
     vol_series, vol_warnings = _compute_vol_series(ohlc_ta, req.vol_source, req.ticker)
     warnings_list.extend(vol_warnings)
 
-    # 5. Triple-barrier events. The barriers are multiples of a day's move, and vol_series is annualized.
-    events_df = triple_barrier_events(
-        ohlc_ta, signals, vol_series / np.sqrt(252),
-        tp_k=req.tp_k, sl_k=req.sl_k, timeout_days=req.timeout_days,
-        signal_strengths=strengths,
-    )
+    # 5. Triple-barrier events
+    events_df = label_trades(ohlc_ta, signals, vol_series, req.tp_k, req.sl_k, req.timeout_days, strengths)
 
     if len(events_df) < MIN_EVENTS:
         raise ValueError(

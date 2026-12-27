@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import create_engine, text
 
 from app.db.model_registry import ModelRecord, TrainingRunRecord
-from scripts.seed_demo_models import publish
+from scripts.seed_demo_models import publish, tidy_up
 
 for kind in (list, tuple):
     sqlite3.register_adapter(kind, json.dumps)  # Postgres has arrays
@@ -47,6 +47,27 @@ def test_new_models_take_the_place_of_the_old_ones_of_their_kind(live):
         assert dict(con.execute(text("select model_id, blob from model_artifacts")).all()) == {"up": b"1", "vol": b"2"}
         assert "someone" not in str(con.execute(text("select * from model_registry")).all())
         assert con.execute(text("select model_id, metrics from training_runs")).all() == [("up", '{"test_auc": 0.5}')]
+
+
+def test_the_weekly_run_archives_only_what_visitors_trained(live):
+    publish(live, [_model("up", "direction"), _model("vol", "volatility")], {"up": b"1", "vol": b"2"}, promoted="up")
+    with live.begin() as con:
+        con.execute(text("update model_registry set extras = '{\"seeded\": true}' where id = 'ranking'"))
+        con.execute(text("insert into model_registry (id, label_type, status, created_at, is_promoted) "
+                         "values ('visitor', 'direction', 'active', '2099-01-01', true)"))
+    assert tidy_up(live) == ("up", 1)
+    assert {name for name, (status, _) in _rows(live).items() if status == "active"} == {"ranking", "up", "vol"}
+    assert not _rows(live)["visitor"][1]
+
+
+def test_old_models_ask_for_a_new_training(live):
+    before = _rows(live)
+    assert tidy_up(live) is None  # none of ours there
+    publish(live, [_model("up", "direction")], {"up": b"1"}, promoted="up")
+    with live.begin() as con:
+        con.execute(text("update model_registry set created_at = '2026-01-01' where id = 'up'"))
+    assert tidy_up(live) is None
+    assert before.keys() < _rows(live).keys()
 
 
 def test_nothing_changes_when_a_model_cannot_be_stored(live):

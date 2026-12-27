@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
+from app.services.accuracy_service import write_down
 from app.services.predict_service import PredictionService, align_features, get_model
 
 logger = logging.getLogger(__name__)
@@ -99,6 +100,7 @@ def predict_volatility(
         raw_pred = model.predict(align_features(model, X))
         predicted_vol = float(raw_pred[-1]) if hasattr(raw_pred, "__len__") else float(raw_pred)
 
+        write_down("volatility", model_id, ticker, predicted_vol)
         return {
             "success": True,
             "ticker": ticker,
@@ -116,39 +118,3 @@ def predict_volatility(
             "error": str(e),
             "ticker": ticker,
         }
-
-
-# V4 P5: prediction_log write helper. Non-blocking — log failures must
-# not break a prediction response.
-def _write_prediction_log(
-    *,
-    ticker: str,
-    model_id: str,
-    model_type: str,
-    horizon_days: int,
-    predicted_value: float,
-    feature_group: str,
-) -> None:
-    try:
-        from datetime import datetime, timedelta, timezone
-        from app.db.prediction_log import PredictionLogRecord, get_prediction_log_repo
-
-        repo = get_prediction_log_repo()
-        now = datetime.now(timezone.utc)
-        repo.insert(
-            PredictionLogRecord(
-                model_id=model_id,
-                ticker=ticker,
-                label_type="volatility",
-                horizon_days=horizon_days,
-                predicted_value=float(predicted_value),
-                predicted_signal=None,
-                predicted_extras={"feature_group": feature_group, "model_type": model_type},
-                resolve_at=now + timedelta(days=horizon_days),
-            )
-        )
-    except Exception as e:
-        import logging
-        logging.getLogger(__name__).warning(
-            "prediction_log write failed (non-blocking): %s", e
-        )

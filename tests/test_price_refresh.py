@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 
+import httpx
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
@@ -96,6 +98,7 @@ def refresh(prices, monkeypatch):
         monkeypatch.setattr(prices_repo, "get_prices_batch", stored)
         monkeypatch.setattr("scripts.build_demo_snapshot.SITE", ["AAPL", "NEW"])
         monkeypatch.setattr(backfill_prices, "store_daily_answers", lambda: run.stored_until.append(max(closes("AAPL"))))
+        monkeypatch.setattr(backfill_prices, "put_on_record", lambda: None)
         monkeypatch.setattr("sys.argv", ["backfill_prices", "--universe", "live", "--days", "5"])
         return backfill_prices.main()
 
@@ -142,3 +145,35 @@ def test_refresh_keeps_the_old_series_when_loading_it_whole_fails(prices, refres
     prices("AAPL", before)
     refresh({"AAPL": {"2026-06-01": 50.0, "2026-12-22": 55.0, "2026-12-24": 56.0}}, broken_reload=True)
     assert closes("AAPL") == before
+
+
+# ---- the forecasts of the day ------------------------------------------------------------------------------------------
+
+
+def test_every_model_is_asked_for_its_stocks(monkeypatch, caplog):
+    """In the pace the site allows, and one failing answer does not stop the others."""
+    asked, waited = [], []
+
+    def site(request: httpx.Request) -> httpx.Response:
+        if len(asked) == 2 and not waited:
+            return httpx.Response(429, headers={"Retry-After": "17"})
+        asked.append((request.url.path, json.loads(request.content or "{}")))
+        if request.url.path == "/models":
+            return httpx.Response(200, json={"models": [
+                {"id": "up", "label_type": "direction", "tickers": ["AAPL", "MSFT"]}, {"id": "vol", "label_type": "volatility", "tickers": ["AAPL"]},
+                {"id": "trade", "label_type": "meta_label", "tickers": ["AAPL"]}, {"id": "rank", "label_type": "xs_strong", "tickers": ["AAPL"]}]})
+        if request.url.path.endswith("/accuracy"):
+            return httpx.Response(200, json={"stats": {"total_predictions": 4, "resolved": 1}})
+        return httpx.Response(500 if request.url.path == "/predict/volatility" else 200, json={"success": True})
+
+    real = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: real(**kwargs, transport=httpx.MockTransport(site)))
+    monkeypatch.setattr(backfill_prices.time, "sleep", waited.append)
+    with caplog.at_level("INFO"):
+        backfill_prices.put_on_record()
+    assert waited == [17]
+    assert asked[1:5] == [
+        ("/predict", {"ticker": "AAPL", "model_id": "up"}), ("/predict", {"ticker": "MSFT", "model_id": "up"}),
+        ("/predict/volatility", {"ticker": "AAPL", "model_id": "vol"}), ("/api/signal-score", {"ticker": "AAPL", "meta_model_id": "trade"})]
+    assert [path for path, _ in asked[5:]] == ["/models/up/accuracy", "/models/vol/accuracy", "/models/trade/accuracy"]
+    assert "Asked 3 models for 3 forecasts. On record in the last 30 days: 12, scored 3" in caplog.text

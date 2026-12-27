@@ -125,6 +125,7 @@ def main() -> int:
         return 0
 
     extras = {
+        "seeded": True,  # ours, not a visitor's: scripts/seed_demo_models.py
         "xs_strong": {
             "top_pct": args.top_pct,
             "horizon_days": HORIZON,

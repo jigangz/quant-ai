@@ -65,11 +65,11 @@ def get_prices(
     return list(rows)
 
 
-def newest_day() -> Optional[str]:
-    """The newest stored day of the stock the site opens with; None in a database without prices."""
+def newest_day(ticker: str = "AAPL") -> Optional[str]:
+    """The newest stored day of a stock, by default the one the site opens with; None in a database without prices."""
     try:
         with engine.connect() as conn:
-            day = conn.execute(text("select max(date) from prices where ticker = 'AAPL'")).scalar()
+            day = conn.execute(text("select max(date) from prices where ticker = :ticker"), {"ticker": ticker}).scalar()
     except DBAPIError:
         return None
     return str(day) if day else None

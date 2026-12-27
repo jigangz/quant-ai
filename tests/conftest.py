@@ -52,6 +52,16 @@ def _create_db_tables():
                 UNIQUE(ticker, date)
             )
         """))
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS prediction_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                model_id TEXT NOT NULL, ticker TEXT NOT NULL, label_type TEXT NOT NULL, as_of TEXT NOT NULL,
+                horizon_days INTEGER NOT NULL, predicted_value REAL NOT NULL, predicted_signal INTEGER,
+                predicted_at TEXT NOT NULL, resolve_at TEXT NOT NULL,
+                actual_value REAL, actual_return REAL, is_correct BOOLEAN, realized_r REAL, resolved_at TEXT,
+                UNIQUE(model_id, ticker, as_of)
+            )
+        """))
     yield
 
 

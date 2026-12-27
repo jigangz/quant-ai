@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel
 
+from app.services.accuracy_service import write_down
 from app.services.primary_signal_service import (
     PrimarySignalSpec,
     canonical_strategy,
@@ -85,7 +86,8 @@ def score_signal(req: SignalScoreRequest) -> dict[str, Any]:
 
     ohlc_ta = _fetch_ohlc_ta(req.ticker, 300, feature_group).reset_index(drop=True)
     dates = pd.to_datetime(ohlc_ta["date"]).dt.tz_localize(None).dt.normalize()
-    signals, strengths = generate_primary_signals(_primary_spec(req, primary_cfg), ohlc_ta)
+    primary = _primary_spec(req, primary_cfg)
+    signals, strengths = generate_primary_signals(primary, ohlc_ta)
 
     # Which bar is scored
     if req.signal is not None:
@@ -136,6 +138,10 @@ def score_signal(req: SignalScoreRequest) -> dict[str, Any]:
     if cv_auc is None:  # models registered before the CV metrics were stored with the set-up
         cv_auc = record.get("metrics", {}).get("cv_auc_mean", 0.0)
 
+    signal_date = dates.iloc[at].date().isoformat()
+    if req.signal is None and primary_cfg.items() <= primary.model_dump().items():  # today's signal of its own strategy
+        write_down("meta_label", req.meta_model_id, req.ticker, proba, signal, signal_date)
+
     return {
         "triggered": True,
         "signal": signal,
@@ -148,7 +154,7 @@ def score_signal(req: SignalScoreRequest) -> dict[str, Any]:
             "primary_source": f"{primary_cfg.get('source', 'strategy')}:{primary_cfg.get('strategy_name', '')}",
             "cv_auc": cv_auc,
         },
-        "signal_date": dates.iloc[at].date().isoformat(),
+        "signal_date": signal_date,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -187,49 +193,6 @@ def _list_meta_records() -> list[dict]:
             "metrics": rec.metrics or {},
         })
     return out
-
-
-# V4 P5: prediction_log write helper for meta-label Mode A path.
-def _write_prediction_log(
-    *,
-    ticker: str,
-    model_id: str,
-    model_type: str,
-    horizon_days: int,
-    predicted_value: float,
-    predicted_signal: int,
-    primary_source: str,
-    expected_R: float,
-    feature_group: str,
-) -> None:
-    try:
-        from datetime import datetime, timedelta, timezone
-        from app.db.prediction_log import PredictionLogRecord, get_prediction_log_repo
-
-        repo = get_prediction_log_repo()
-        now = datetime.now(timezone.utc)
-        repo.insert(
-            PredictionLogRecord(
-                model_id=model_id,
-                ticker=ticker,
-                label_type="meta_label",
-                horizon_days=horizon_days,
-                predicted_value=float(predicted_value),
-                predicted_signal=predicted_signal,
-                predicted_extras={
-                    "feature_group": feature_group,
-                    "model_type": model_type,
-                    "primary_source": primary_source,
-                    "expected_R": float(expected_R),
-                },
-                resolve_at=now + timedelta(days=horizon_days),
-            )
-        )
-    except Exception as e:
-        import logging
-        logging.getLogger(__name__).warning(
-            "prediction_log write failed (non-blocking): %s", e
-        )
 
 
 def compute_coverage(strategy_name: str) -> dict:

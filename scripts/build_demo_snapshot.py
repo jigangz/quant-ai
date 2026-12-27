@@ -29,6 +29,7 @@ from pathlib import Path
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
+API = "https://quant-ai-qzrg.onrender.com"  # the live server
 OUT = ROOT / "quant-ai-ui" / "public" / "snapshot.json"
 OUT_DATE = ROOT / "quant-ai-ui" / "src" / "api" / "snapshot-date.json"  # known before the recording is loaded
 

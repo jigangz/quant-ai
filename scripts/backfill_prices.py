@@ -17,7 +17,8 @@ always fit the stored ones. A stock that is new, whose stored closes no longer
 match, or with days missing in between, is loaded from the first stored day on.
 
 After a refresh of the live prices the two answers about the whole universe are
-made too, because the free server is too slow for them (app/services/daily_answers.py).
+made too, because the free server is too slow for them (app/services/daily_answers.py),
+and every model of the site puts its forecasts on record (app/services/accuracy_service.py).
 """
 
 from __future__ import annotations
@@ -122,7 +123,8 @@ def store_daily_answers() -> None:
     with engine.connect() as con:
         model_id, kind, blob = con.execute(text(
             "select m.id, m.model_type, a.blob from model_registry m join model_artifacts a on a.model_id = m.id "
-            "where m.label_type = 'xs_strong' and m.status = 'active' order by m.created_at desc limit 1")).one()
+            "where m.label_type = 'xs_strong' and m.status = 'active' and cast(m.extras as text) like '%\"seeded\": true%' "
+            "order by m.created_at desc limit 1")).one()
     model = ModelFactory._registry[kind].from_zip_bytes(bytes(blob))
     prices = get_prices_batch(model.metadata.tickers)
     for name, answer in {
@@ -133,6 +135,44 @@ def store_daily_answers() -> None:
             raise RuntimeError(f"{name}: {answer.get('error')}")
         daily_answers.store(name, answer)
         logger.info(f"Stored {name}: until {answer.get('as_of') or answer.get('oos_end')}")
+
+
+FORECAST = {  # how a model of each kind is asked
+    "direction": lambda model, ticker: ("/predict", {"ticker": ticker, "model_id": model}),
+    "volatility": lambda model, ticker: ("/predict/volatility", {"ticker": ticker, "model_id": model}),
+    "meta_label": lambda model, ticker: ("/api/signal-score", {"ticker": ticker, "meta_model_id": model}),
+}
+
+
+def put_on_record() -> None:
+    """Ask the live site for the forecasts of all its models, so that it writes them down, and for their scores."""
+    import httpx
+
+    from scripts.build_demo_snapshot import API
+
+    def ask(method: str, path: str, **body) -> dict | None:
+        for _ in range(3):
+            answer = site.request(method, path, **body)
+            if answer.status_code != 429:  # so many requests a minute, then a pause
+                break
+            time.sleep(int(answer.headers["Retry-After"]))
+        if answer.is_error:
+            logger.warning(f"  {path} {body} answered {answer.status_code}: {answer.text[:200]}")
+            return None
+        return answer.json()
+
+    asked, stats = 0, []
+    with httpx.Client(base_url=API, timeout=90) as site:  # it may have to wake up first
+        models = [m for m in ask("GET", "/models?status=active&limit=50")["models"] if m["label_type"] in FORECAST]
+        for m in models:
+            for ticker in m["tickers"]:
+                path, body = FORECAST[m["label_type"]](m["id"], ticker)
+                asked += ask("POST", path, json=body) is not None
+        for m in models:
+            if answer := ask("GET", f"/models/{m['id']}/accuracy"):
+                stats.append(answer["stats"])
+    logger.info(f"Asked {len(models)} models for {asked} forecasts. On record in the last 30 days: "
+                f"{sum(s['total_predictions'] for s in stats)}, scored {sum(s['resolved'] for s in stats)}")
 
 
 def main() -> int:
@@ -194,6 +234,7 @@ def main() -> int:
         logger.info(f"No data for {len(failed)}: {failed[:15]}{'...' if len(failed) > 15 else ''}")
     if ok and args.universe == "live":
         store_daily_answers()
+        put_on_record()
     return 0 if ok else 2
 
 

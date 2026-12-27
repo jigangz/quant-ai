@@ -66,6 +66,19 @@ def test_mode_a_explicit_signal(_prepared):
     assert resp["recommended_action"] == "trade"
 
 
+def test_only_a_signal_of_its_own_strategy_goes_on_record(_prepared, monkeypatch):
+    noted = []
+    monkeypatch.setattr("app.services.signal_scoring_service.write_down", lambda *note: noted.append(note))
+    monkeypatch.setattr("app.services.signal_scoring_service.generate_primary_signals",
+                        lambda spec, ohlc: (pd.Series(-1, index=ohlc.index), pd.Series(1.0, index=ohlc.index)))
+    ask = dict(ticker="AAPL", meta_model_id="meta_test")
+    score_signal(SignalScoreRequest(**ask, signal=1))  # somebody's own idea
+    score_signal(SignalScoreRequest(**ask, strategy_name="ma_crossover"))  # another strategy than the model knows
+    assert noted == []
+    today = score_signal(SignalScoreRequest(**ask))
+    assert noted == [("meta_label", "meta_test", "AAPL", today["reliability_score"], -1, today["signal_date"])]
+
+
 def test_mode_b_auto_trigger_strategy_silent(_prepared, monkeypatch):
     def silent(spec, ohlc):
         return pd.Series(0, index=ohlc.index), pd.Series(1.0, index=ohlc.index)

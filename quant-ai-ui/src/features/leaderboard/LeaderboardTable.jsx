@@ -1,12 +1,26 @@
 import { useModelAccuracy } from "@/api/leaderboardQueries";
 import { byHeadline, headlineOf, headlineValue, tickersOf } from "@/lib/metrics";
 
-function AccuracyCell({ modelId }) {
+const percent = (share) => `${Math.round(share * 100)}%`;
+const ALWAYS_YES = { direction: "always up", meta_label: "every trade" };
+
+/** How the forecasts of the last 30 days turned out, next to what always giving the same answer would have got. */
+function LiveScore({ modelId, labelType }) {
   const { data, isLoading } = useModelAccuracy(modelId);
   if (isLoading) return <span className="text-muted">…</span>;
-  const hit = data?.stats?.hit_rate;
-  if (hit === null || hit === undefined) return <span className="text-muted">—</span>;
-  return <span className="text-foreground">{(hit * 100).toFixed(0)}%</span>;
+  const { resolved = 0, pending = 0, hit_rate, base_rate, mae } = data?.stats ?? {};
+  if (!resolved) {
+    return <span className="text-muted text-xs">{pending ? `${pending} forecasts, not over yet` : "—"}</span>;
+  }
+  const isVolatility = labelType === "volatility";
+  return (
+    <>
+      <div className="tabular-nums">{isVolatility ? `±${(mae * 100).toFixed(1)} points` : percent(hit_rate)}</div>
+      <div className="text-[10px] text-muted">
+        {isVolatility ? `${resolved} forecasts` : `of ${resolved}, ${ALWAYS_YES[labelType]}: ${percent(base_rate)}`}
+      </div>
+    </>
+  );
 }
 
 export default function LeaderboardTable({ models, labelType }) {
@@ -27,7 +41,7 @@ export default function LeaderboardTable({ models, labelType }) {
             <th className="px-3 py-2 text-left">Type</th>
             <th className="px-3 py-2 text-left">Tickers</th>
             <th className="px-3 py-2 text-right">{label}{lowerIsBetter && " (lower is better)"}</th>
-            <th className="px-3 py-2 text-right">Live hit rate (30d)</th>
+            <th className="px-3 py-2 text-right">{labelType === "volatility" ? "Live error (30d)" : "Live hit rate (30d)"}</th>
             <th className="px-3 py-2 text-left">Created</th>
           </tr>
         </thead>
@@ -39,7 +53,7 @@ export default function LeaderboardTable({ models, labelType }) {
               <td className="px-3 py-2 text-muted">{tickersOf(m)}</td>
               <td className="px-3 py-2 text-right tabular-nums">{headlineValue(m)?.toFixed(3) ?? "—"}</td>
               <td className="px-3 py-2 text-right">
-                <AccuracyCell modelId={m.id} />
+                <LiveScore modelId={m.id} labelType={labelType} />
               </td>
               <td className="px-3 py-2 text-muted text-xs">
                 {(m.created_at || "").slice(0, 10)}

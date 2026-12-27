@@ -1,14 +1,17 @@
-"""Train the models of the site and put them into the live registry, in place of the ones that are there.
+"""Keep the models of the live site in order: clear away what visitors trained, and train ours anew when they are old.
 
-    python -m scripts.seed_demo_models            # train, then publish
+    python -m scripts.seed_demo_models            # the weekly run: tidy up, or train and publish after 90 days
+    python -m scripts.seed_demo_models --train    # train and publish now
     python -m scripts.seed_demo_models --dry-run  # train and list, publish nothing
+
+A new model starts with an empty track record (app/services/accuracy_service.py), that is why they stay for a while.
 
 They are trained on this computer by the same calls the recording is made with (build_demo_snapshot.train), in a
 throw-away registry, and then copied into the database DATABASE_URL names: rows into model_registry and training_runs, and
 artifacts into model_artifacts, because the free server loses its disk with every restart. It is also too small to train them.
 
-Models of the same kinds that were active before are archived, not deleted; that also clears away what visitors trained.
-The ranking model stays as it is, it has its own script (train_and_publish_xs.py).
+Models are archived, not deleted. Ours carry {"seeded": true} in their extras. The ranking model has its own script
+(train_and_publish_xs.py) and stays as it is.
 """
 
 from __future__ import annotations
@@ -20,12 +23,13 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
+import pandas as pd
 from dotenv import dotenv_values
 from sqlalchemy import create_engine, text
 
-from scripts.build_demo_snapshot import ROOT, quiet_environment, train
+from scripts.build_demo_snapshot import API, ROOT, quiet_environment, train
 
-API = "https://quant-ai-qzrg.onrender.com"
+KEEP_DAYS = 90
 
 
 def _insert(con, table: str, row: dict) -> None:
@@ -45,12 +49,26 @@ def publish(engine, models: list[dict], blobs: dict[str, bytes], promoted: str, 
             f"where status = 'active' and label_type in ({', '.join(f':{k}' for k in named)})"), named).rowcount
         for m in models:
             # the public API shows the path: none of this computer
-            _insert(con, "model_registry", m | {"artifact_path": f"artifacts/{m['id']}"})
+            _insert(con, "model_registry", m | {"artifact_path": f"artifacts/{m['id']}", "extras": m["extras"] | {"seeded": True}})
             _insert(con, "model_artifacts", {"model_id": m["id"], "blob": blobs[m["id"]]})
         for run in runs:
             _insert(con, "training_runs", run)
         con.execute(text("update model_registry set is_promoted = true where id = :id"), {"id": promoted})
     return archived
+
+
+def tidy_up(engine) -> tuple[str, int] | None:
+    """Archive what visitors trained. Returns the model to forecast with and how many were archived; None when ours are old."""
+    with engine.begin() as con:
+        active = pd.read_sql(text("select id, label_type, created_at, extras from model_registry where status = 'active'"), con)
+        extras = active["extras"].map(lambda e: json.loads(e) if isinstance(e, str) else e or {})
+        seeded = extras.map(lambda e: e.get("seeded") is True).astype(bool)
+        ours = active[seeded & (active["label_type"] == "direction")].sort_values("created_at")
+        if ours.empty or pd.Timestamp.now("UTC") - pd.to_datetime(ours["created_at"].iloc[-1], utc=True) > pd.Timedelta(days=KEEP_DAYS):
+            return None
+        for name in active["id"][~seeded]:
+            con.execute(text("update model_registry set status = 'archived', is_promoted = false where id = :id"), {"id": name})
+    return ours["id"].iloc[-1], int((~seeded).sum())
 
 
 def switch_over(promoted: str) -> str:
@@ -62,12 +80,17 @@ def switch_over(promoted: str) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--train", action="store_true", help="now, however new the models are")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
     live = os.environ.get("DATABASE_URL") or dotenv_values(ROOT / ".env").get("DATABASE_URL")
     if not args.dry_run and not live:
         print("DATABASE_URL is not set")
         return 1
+    if not (args.train or args.dry_run) and (kept := tidy_up(create_engine(live, connect_args={"prepare_threshold": None}))):
+        print(f"The models are younger than {KEEP_DAYS} days and stay. {kept[1]} models of visitors archived")
+        print(f"The server forecasts with {switch_over(kept[0])}")
+        return 0
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         work = Path(tmp)

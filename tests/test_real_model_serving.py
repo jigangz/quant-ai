@@ -104,6 +104,17 @@ def test_explain_survives_a_gap_in_the_newest_values(register, monkeypatch):
     assert "volume_ratio" not in data["feature_values"]
 
 
+def test_a_forecast_goes_on_record_with_the_model_that_made_it(register, monkeypatch):
+    noted = []
+    for service in ("predict_service", "volatility_predict_service"):
+        monkeypatch.setattr(f"app.services.{service}.write_down", lambda *note: noted.append(note))
+    direction, volatility = register("xgboost"), register("xgboost", "volatility")
+    model_cache.get_model_cache()._promoted_id = direction
+    up = client.post("/predict", json={"ticker": "AAPL"}).json()["probability"]["up"]
+    vol = client.post("/predict/volatility", json={"ticker": "AAPL"}).json()["predicted_volatility"]
+    assert noted == [("direction", direction, "AAPL", up, 1 if up > 0.5 else -1), ("volatility", volatility, "AAPL", vol)]
+
+
 def test_volatility_prediction_with_a_stored_model(register):
     model_id = register("xgboost", "volatility")
     body = client.post("/predict/volatility", json={"ticker": "AAPL", "model_id": model_id}).json()

@@ -45,8 +45,8 @@ Production-grade **multi-task ML platform** for financial markets: direction bas
 1. **Seed data** — `python -m scripts.backfill_prices` (10 tickers × 2 years of daily OHLCV → Postgres)
 2. **Train** — pick a target (direction / volatility / meta-label), one of 6 model types, feature groups; Optuna multi-objective search optional
 3. **Promote** — the winner becomes the serving model (registry + artifact store)
-4. **Serve & log** — every `/predict*` call writes a row to `prediction_log`
-5. **Score honestly** — accuracy resolves automatically once each prediction's horizon passes; ablation quantifies what each feature group really contributes
+4. **Serve & log** — the live server writes every forecast down once per close, before anybody can know its outcome
+5. **Score honestly** — when its trading days are over, a forecast is scored by the label its model was trained on; ablation quantifies what each feature group really contributes
 6. **Iterate** — the Leaderboard shows which models survive contact with live data
 
 ---
@@ -59,7 +59,7 @@ Production-grade **multi-task ML platform** for financial markets: direction bas
 - **Ranks the cross-section** — recasts "predict up/down" as "rank relative strength": each day labels the S&P 500's top-30% forward return as the *strong* group, z-scores every factor **within that day's cross-section** (leakage-free, scaler-less — same transform at train and serve), and trains a learning-to-rank model on a Phase-B-selected factor set (28 candidates → IC + correlation de-dup → 12). Honest result on 527 names: **Rank IC ≈ 0.05 / precision@30% ≈ 0.37** — a real edge where single-stock direction has next to none (AUC 0.54). Survivorship-corrected point-in-time universe (reconstructed from S&P 500 change logs). `GET /predict/ranking` serves today's Top-N strength board.
 - **Backtests the selection** — `GET /backtest/ranking` runs an **out-of-sample** Top-N portfolio backtest: every 5 days (= the label horizon, so returns are non-overlapping) score the cross-section, equal-weight the top decile, hold to the next rebalance, charge **turnover-based transaction costs**, and chain the realized returns into an equity curve vs an **equal-weight-universe benchmark** (isolates *selection* skill). On days the model had not seen (Feb – Dec 2026, 44 rebalances) the top decile returned 12.6% net of costs against 9.7% for the benchmark, but with a lower Sharpe ratio (0.59 against 0.81) and a deeper drawdown (21% against 6%), so the `/ranking` page calls it a "directional read, **not a robust Sharpe**". (OOS boundary = the persisted `test_start_date`, i.e. after fit *and* tuning — leak-free even for a hyperparameter-searched model.)
 - **Gates Paper Trading orders** — opt-in meta-score threshold + half-Kelly sizing, enforced on the server before any order is placed.
-- **Tracks live accuracy** — every `/predict*` and `/api/signal-score` call writes a row to `prediction_log` (Supabase). `GET /models/{id}/accuracy` lazily resolves rows past their horizon by fetching market closes, returns 30-day hit-rate / realized R / vol MAE.
+- **Tracks live accuracy** — the live server writes the forecasts of its models down once per close, for the stocks they were trained on (`prediction_log`). When their trading days are over, `GET /models/{id}/accuracy` scores them against the stored prices, by the same label as in training: hit rate next to the base rate of always saying "up", realized R of the signals, mean error of the volatility. The record started on Dec 27, 2026.
 - **Quantifies feature contribution** — `POST /api/ablation/run` trains 6 models (3 targets × 2 feature sets) with default params and returns a delta matrix. Frontend `/ablation` renders the heatmap (moving averages alone against momentum and realized volatility added); absent metrics render as `n/a`, never a fake `0.0`.
 - **Optimizes** hyperparameters multi-objectively (NSGA-II via Optuna) and strategy parameters (TPE).
 - **Backtests** both ML models and rule-based strategies with transaction costs and position sizing.
@@ -97,7 +97,7 @@ Frontend stack: **React 19 + Vite + Tailwind v3 + shadcn/ui** (Radix primitives)
 | Piece | Status |
 |-------|--------|
 | Market prices | **Real** — Supabase price store, daily candles |
-| Live accuracy | **Real** — every `/predict*` call writes to `prediction_log`; `GET /models/{id}/accuracy` resolves outcomes once the horizon passes |
+| Live accuracy | **Real** — forecasts are written down before their outcome is known and scored when their trading days are over; the record started on Dec 27, 2026 |
 | Training & CV | **Real** — chronological splits (no look-ahead), Purged K-Fold + embargo for event-indexed meta-labels |
 | Cross-sectional ranking | **Real** — Rank IC ~0.05 / precision@30% ~0.37 on 527 S&P names, survivorship-corrected point-in-time universe; an honest mid-tier edge, reported not inflated (sells the tool, not the signal) |
 | News sentiment | **Not collected in this deployment** — the pipeline exists, the site shows nothing that depends on it |
@@ -116,7 +116,7 @@ Frontend stack: **React 19 + Vite + Tailwind v3 + shadcn/ui** (Radix primitives)
 | **Models** | `/models?label_type=&ticker=`, `/models/{id}`, `/models/{id}/promote`, `/models/types` |
 | **Prediction** | `/predict` (GET legacy + POST), **`POST /predict/volatility`**, **`GET /predict/ranking?top_n=`** (cross-sectional Top-N strength board) |
 | **Meta-Labeling** | **`POST /api/meta-label/train`** (event-indexed labels via triple-barrier + Purged K-Fold), **`POST /api/signal-score`** (3-mode inference: explicit signal / auto-trigger / fallback), **`GET /api/meta-label/coverage?strategy=`** (per-strategy coverage + best AUC) |
-| **Live Accuracy + Ablation** | **`GET /models/{id}/accuracy?window_days=30`** (lazy-resolves prediction_log rows past horizon, returns hit-rate / realized R / vol MAE), **`POST /api/ablation/run`** (synchronous 3-target × N-feature-set trainer with delta matrix + summary) |
+| **Live Accuracy + Ablation** | **`GET /models/{id}/accuracy?window_days=30`** (scores the forecasts whose days are over, returns hit rate and base rate / realized R / vol MAE), **`POST /api/ablation/run`** (synchronous 3-target × N-feature-set trainer with delta matrix + summary) |
 | **Backtest** | `/backtest`, `/backtest/report` |
 | **Features** | `/features/groups`, `/features/groups/{name}` |
 | **Strategies** | `/api/strategies`, `/api/strategies/{name}/signals`, `/api/strategies/{name}/backtest` |
@@ -149,7 +149,7 @@ Full OpenAPI docs: [https://quant-ai-qzrg.onrender.com/docs](https://quant-ai-qz
 | Frontend state | TanStack Query v5 (server state) + Zustand (WebSocket live store) |
 | Frontend forms | react-hook-form + zod |
 | Frontend fonts | Geist + Geist Mono (@font-face woff2) |
-| Frontend tests | Vitest + @testing-library/react (133 tests: pages, features, api hooks, and every page rendered from recorded API answers) |
+| Frontend tests | Vitest + @testing-library/react (135 tests: pages, features, api hooks, and every page rendered from recorded API answers) |
 | Container | Docker (multi-stage, separate api + consumer images) |
 | Orchestration | Kubernetes (manifests in `k8s/`) + Horizontal Pod Autoscaler |
 | CI | GitHub Actions (unit + contract + frontend test + docker build + post-deploy health check + keep-alive cron) |
@@ -307,10 +307,10 @@ python -m scripts.seed_demo_models                             # retrain the sit
 ## Testing
 
 ```bash
-# Backend — 596 tests (unit + integration + contract)
+# Backend — 600 tests (unit + integration + contract)
 pytest tests/
 
-# Frontend — 133 tests
+# Frontend — 135 tests
 cd quant-ai-ui && npx vitest run
 
 # Ruff lint
@@ -378,7 +378,7 @@ quant-ai/
 ├── observability/            # Prometheus + Grafana configs + dashboard
 ├── docs/                     # Architecture + specs + implementation plans
 ├── scripts/                  # Helper scripts
-├── tests/                    # 596 backend tests (unit + integration + contract)
+├── tests/                    # 600 backend tests (unit + integration + contract)
 ├── docker-compose.yml        # Full local stack
 ├── Dockerfile                # Multi-stage API image
 ├── Dockerfile.consumer       # Events consumer image

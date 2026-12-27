@@ -14,5 +14,8 @@ CREATE TABLE IF NOT EXISTS model_artifacts (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- Only the server's own connection reads and writes it.
+ALTER TABLE model_artifacts ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE model_registry
     ADD COLUMN IF NOT EXISTS is_promoted boolean NOT NULL DEFAULT false;

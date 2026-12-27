@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
@@ -81,10 +83,12 @@ def test_the_refresh_stores_what_the_api_would_answer(db, tmp_path, monkeypatch)
     model, prices = _train_tiny_xs(tmp_path, monkeypatch), _prices_dict()
     model.save(tmp_path / "saved")
     with db.begin() as con:
-        con.execute(text("create table model_registry (id text, model_type text, label_type text, status text, created_at text)"))
+        con.execute(text("create table model_registry (id text, model_type text, label_type text, status text, created_at text, extras text)"))
         con.execute(text("create table model_artifacts (model_id text, blob blob)"))
-        for name, status in (("current", "active"), ("newer but archived", "archived")):
-            con.execute(text("insert into model_registry values (:id, 'xgboost', 'xs_strong', :status, :id)"), {"id": name, "status": status})
+        for name, status, extras in (("current", "active", {"seeded": True}), ("newer but archived", "archived", {"seeded": True}),
+                                     ("newest but a visitor's", "active", {})):
+            con.execute(text("insert into model_registry values (:id, 'xgboost', 'xs_strong', :status, :id, :extras)"),
+                        {"id": name, "status": status, "extras": json.dumps(extras)})
             con.execute(text("insert into model_artifacts values (:id, :blob)"),
                         {"id": name, "blob": zip_model_dir(tmp_path / "saved")})
     monkeypatch.setattr("app.db.prices_repo.get_prices_batch", lambda tickers: prices)

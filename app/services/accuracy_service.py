@@ -1,224 +1,172 @@
-"""
-Accuracy Service — V4 P5 G1
+"""The live track record: what the server forecast, and what came of it.
 
-Lazily resolves prediction_log rows whose horizon has passed by fetching
-actual market data, then aggregates 30-day stats. No cron — resolution
-happens on demand when /models/{id}/accuracy is called.
+A forecast is written down once per close, before anybody can know the outcome. When its days are over it is scored against
+the stored prices, by the very label its model was trained on. That happens when somebody asks for the accuracy of a model;
+the daily refresh of the prices (scripts/backfill_prices.py --universe live) asks for all of them.
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-from math import sqrt
-from typing import Any
 import logging
+from concurrent.futures import ThreadPoolExecutor
+from math import sqrt
+from typing import Any, Iterable, Optional
 
 import numpy as np
 import pandas as pd
 
-from app.db import prediction_log as _pred_log_module
+from app.core.settings import settings
+from app.db import prediction_log
 from app.db.prediction_log import PredictionLogRecord
+from app.db.prices_repo import get_prices_df, newest_day
 
 logger = logging.getLogger(__name__)
 
-
-def _get_repo():
-    """Indirected for monkeypatching in tests."""
-    return _pred_log_module.get_prediction_log_repo()
+_writer = ThreadPoolExecutor(1, thread_name_prefix="track-record")
+_written: dict[tuple[str, str], float] = {}
 
 
-def _fetch_ohlc_slice(ticker: str, start: datetime, end: datetime) -> pd.DataFrame | None:
-    """Fetch OHLC slice [start, end] from market provider. Returns None on failure."""
+# ---- writing down ----------------------------------------------------------------------------------------------------
+
+
+def write_down(label_type: str, model_id: Optional[str], ticker: str, value: float, signal: Optional[int] = None,
+               as_of: Optional[str] = None) -> None:
+    """Put a forecast of the live server on record. The answer neither waits for this nor fails with it."""
+    if settings.ENV == "prod" and model_id:
+        _writer.submit(_write_down, label_type, model_id, ticker.upper(), value, signal, as_of)
+
+
+def _write_down(label_type: str, model_id: str, ticker: str, value: float, signal: Optional[int], as_of: Optional[str]) -> None:
+    from app.db.model_registry import get_model_registry
+
+    if _written.get((model_id, ticker)) == value:  # asked again before the next close
+        return
     try:
-        from app.providers import get_market_provider
-        provider = get_market_provider()
-        df = provider.fetch(ticker=ticker, start_date=start.date(), end_date=end.date())
-        return df
-    except Exception as e:
-        logger.warning("fetch_ohlc_slice failed for %s [%s..%s]: %s", ticker, start, end, e)
-        return None
+        model = get_model_registry().get_model(model_id)
+        if model and model.label_type == label_type and ticker in model.tickers:
+            days = _barrier(model).get("timeout_days", model.horizon_days)
+            made_from = pd.Timestamp(as_of or newest_day(ticker))
+            prediction_log.add(PredictionLogRecord(
+                model_id=model_id, ticker=ticker, label_type=label_type, as_of=made_from.date(), horizon_days=days,
+                predicted_value=value, predicted_signal=signal, resolve_at=(made_from + pd.offsets.BDay(days)).tz_localize("UTC"),
+            ))
+        _written[model_id, ticker] = value
+    except Exception as e:  # noqa: BLE001
+        logger.warning("The forecast of %s for %s is not on record: %s", model_id, ticker, e)
 
 
-def _normalize_dates(df: pd.DataFrame) -> pd.DataFrame:
-    """Return df with date column as tz-naive date strings (date only)."""
-    df2 = df.copy()
-    df2["_date_only"] = pd.to_datetime(df2["date"]).dt.normalize().dt.tz_localize(None)
-    return df2
+def _barrier(model) -> dict:
+    return (model.extras or {}).get("meta_label", {}).get("barrier", {})
 
 
-def _close_at(df: pd.DataFrame, target_dt: datetime) -> float | None:
-    if df is None or df.empty:
-        return None
-    df2 = _normalize_dates(df)
-    target = pd.Timestamp(target_dt.date())
-    mask = df2["_date_only"] == target
-    if mask.any():
-        v = float(df2.loc[mask, "close"].iloc[0])
-        return v if np.isfinite(v) else None
-    # Find the closest prior bar
-    valid = df2[df2["_date_only"] <= target]
-    if valid.empty:
-        return None
-    v = float(valid.iloc[-1]["close"])
-    return v if np.isfinite(v) else None
-
-
-def _rolling_vol_at(df: pd.DataFrame, target_dt: datetime, window: int = 20) -> float:
-    if df is None or df.empty:
-        return 0.02
-    df2 = _normalize_dates(df)
-    target = pd.Timestamp(target_dt.date())
-    prior = df2[df2["_date_only"] <= target].tail(window + 1)
-    if len(prior) < 5:
-        return 0.02
-    rets = prior["close"].pct_change().dropna()
-    sigma = float(rets.std()) * sqrt(252) if len(rets) > 1 else 0.02
-    return max(sigma, 1e-6)
-
-
-def _realized_vol(df: pd.DataFrame, t0: datetime, t1: datetime) -> float | None:
-    if df is None or df.empty:
-        return None
-    df2 = _normalize_dates(df)
-    t0_ts = pd.Timestamp(t0.date())
-    t1_ts = pd.Timestamp(t1.date())
-    window = df2[(df2["_date_only"] >= t0_ts) & (df2["_date_only"] <= t1_ts)]
-    if len(window) < 2:
-        return None
-    rets = window["close"].pct_change().dropna()
-    if len(rets) < 1:
-        return None
-    return float(rets.std()) * sqrt(252)
+# ---- scoring ---------------------------------------------------------------------------------------------------------
 
 
 def resolve_pending(model_id: str, limit: int = 100) -> dict[str, int]:
-    """Resolve all unresolved predictions for `model_id` whose horizon has passed."""
-    repo = _get_repo()
-    pending = repo.list_unresolved(model_id, limit=limit)
-    checked, newly_resolved, errors = 0, 0, 0
+    """Score the forecasts of a model whose days are over."""
+    from app.db.model_registry import get_model_registry
 
-    for rec in pending:
-        checked += 1
+    due = prediction_log.due(model_id, limit)
+    prices = {ticker: get_prices_df(ticker) for ticker in {f.ticker for f in due}}
+    barrier = _barrier(get_model_registry().get_model(model_id)) if any(f.label_type == "meta_label" for f in due) else {}
+    scored, errors = 0, 0
+    for forecast in due:
         try:
-            slice_start = rec.predicted_at - timedelta(days=30)
-            slice_end = rec.resolve_at + timedelta(days=2)
-            df = _fetch_ohlc_slice(rec.ticker, slice_start, slice_end)
-            if df is None or df.empty:
-                errors += 1
-                continue
-
-            close_predict = _close_at(df, rec.predicted_at)
-            close_resolve = _close_at(df, rec.resolve_at)
-            if close_predict is None or close_resolve is None:
-                errors += 1
-                continue
-
-            actual_return = (close_resolve - close_predict) / close_predict
-
-            if rec.label_type in ("direction", "meta_label"):
-                vol = _rolling_vol_at(df, rec.predicted_at)
-                signal = rec.predicted_signal or 0
-                is_correct = (signal == 1 and actual_return > 0) or (signal == -1 and actual_return < 0)
-                realized_R = signal * actual_return / vol if vol > 0 else 0.0
-                repo.update_resolution(
-                    rec.id,
-                    actual_value=close_resolve,
-                    actual_return=actual_return,
-                    is_correct=bool(is_correct),
-                    realized_R=float(realized_R),
-                )
-            else:  # volatility
-                rv = _realized_vol(df, rec.predicted_at, rec.resolve_at)
-                if rv is None:
-                    errors += 1
-                    continue
-                repo.update_resolution(
-                    rec.id,
-                    actual_value=float(rv),
-                    actual_return=actual_return,
-                )
-            newly_resolved += 1
-        except Exception as e:
-            logger.warning("resolve failed for %s: %s", rec.id, e)
+            outcome = _outcome(forecast, prices[forecast.ticker], barrier)
+            if outcome:
+                prediction_log.resolve(forecast, **outcome)
+                scored += 1
+        except Exception as e:  # noqa: BLE001
+            logger.warning("The forecast of %s for %s on %s cannot be scored: %s", model_id, forecast.ticker, forecast.as_of, e)
             errors += 1
+    return {"checked": len(due), "newly_resolved": scored, "errors": errors}
 
-    return {"checked": checked, "newly_resolved": newly_resolved, "errors": errors}
+
+def _outcome(forecast: PredictionLogRecord, prices: Optional[pd.DataFrame], barrier: dict) -> Optional[dict[str, Any]]:
+    """What came of a forecast, by the label its model was trained on; None as long as days are missing."""
+    if prices is None:
+        return None
+    at = np.flatnonzero(pd.to_datetime(prices["date"]).dt.date == forecast.as_of)
+    if len(at) == 0 or at[0] + forecast.horizon_days >= len(prices):
+        return None
+    if forecast.label_type == "meta_label":
+        return _trade(forecast, prices, int(at[0]), barrier)
+
+    from app.ml.dataset.schemas import LabelConfig
+    from app.ml.labels.registry import add_labels
+
+    row = add_labels(prices, LabelConfig(label_type=forecast.label_type, horizon_days=forecast.horizon_days)).iloc[at[0]]
+    came = float(row["future_return"])
+    if forecast.label_type == "volatility":
+        return {"actual_value": float(row["label"]), "actual_return": came}
+    return {"actual_value": float(row["future_price"]), "actual_return": came, "is_correct": (came > 0) == (forecast.predicted_signal == 1)}
+
+
+def _trade(forecast: PredictionLogRecord, prices: pd.DataFrame, at: int, barrier: dict) -> dict[str, Any]:
+    """How the trade ended: at its target, at its stop or when its time was up."""
+    from app.services.meta_label_service import _compute_vol_series, label_trades
+
+    signals = pd.Series(0, index=prices.index)
+    signals.iloc[at] = forecast.predicted_signal
+    vol, _ = _compute_vol_series(prices, barrier["vol_source"], forecast.ticker)
+    trade = label_trades(prices, signals, vol, barrier["tp_k"], barrier["sl_k"], forecast.horizon_days).iloc[0]
+    close = prices["close"]
+    return {
+        "actual_return": float(close.iloc[at + forecast.horizon_days] / close.iloc[at] - 1),
+        "realized_r": float(trade["realized_R"]),
+        "is_correct": (forecast.predicted_value >= 0.5) == bool(trade["primary_direction_correct"]),
+    }
+
+
+# ---- the record ------------------------------------------------------------------------------------------------------
+
+
+def _mean(values: Iterable) -> Optional[float]:
+    values = [float(v) for v in values if v is not None]
+    return sum(values) / len(values) if values else None
+
+
+def _yes(forecast: PredictionLogRecord) -> Optional[bool]:
+    """Whether the stock rose, or the trade won."""
+    if forecast.label_type == "meta_label":
+        return forecast.realized_r > 0
+    return forecast.actual_return > 0 if forecast.label_type == "direction" else None
 
 
 def aggregate(model_id: str, window_days: int = 30) -> dict[str, Any]:
-    """Aggregate accuracy stats for `model_id` over the last `window_days`."""
-    repo = _get_repo()
-    since = datetime.now(timezone.utc) - timedelta(days=window_days)
-    rows = repo.list_by_model_id(model_id, since=since, limit=500)
-    resolved = [r for r in rows if r.resolved_at]
-    pending = [r for r in rows if not r.resolved_at]
-
-    label_type = rows[0].label_type if rows else None
-
-    stats: dict[str, Any] = {
+    """The score of the last days. `base_rate` is what always answering yes (it rises, take the trade) would have got."""
+    rows = prediction_log.of_model(model_id, window_days)
+    over = [f for f in rows if f.resolved_at]
+    rs = [f.realized_r for f in over if f.realized_r is not None]
+    misses = [f.actual_value - f.predicted_value for f in over if f.label_type == "volatility"]
+    return {
         "total_predictions": len(rows),
-        "resolved": len(resolved),
-        "pending": len(pending),
-        "hit_rate": None,
-        "avg_realized_R": None,
-        "best_R": None,
-        "worst_R": None,
-        "mae": None,
-        "rmse": None,
+        "resolved": len(over),
+        "pending": len(rows) - len(over),
+        "hit_rate": _mean(f.is_correct for f in over),
+        "base_rate": _mean(_yes(f) for f in over),
+        "avg_realized_R": _mean(rs),
+        "best_R": max(rs, default=None),
+        "worst_R": min(rs, default=None),
+        "mae": _mean(abs(m) for m in misses),
+        "rmse": sqrt(_mean(m * m for m in misses)) if misses else None,
     }
-
-    if not resolved:
-        return stats
-
-    if label_type in ("direction", "meta_label"):
-        correct = [r for r in resolved if r.is_correct]
-        rs = [r.realized_R for r in resolved if r.realized_R is not None]
-        stats["hit_rate"] = len(correct) / len(resolved)
-        if rs:
-            stats["avg_realized_R"] = float(np.mean(rs))
-            stats["best_R"] = float(max(rs))
-            stats["worst_R"] = float(min(rs))
-    elif label_type == "volatility":
-        diffs = [
-            r.actual_value - r.predicted_value
-            for r in resolved
-            if r.actual_value is not None
-        ]
-        if diffs:
-            stats["mae"] = float(np.mean([abs(d) for d in diffs]))
-            stats["rmse"] = float(np.sqrt(np.mean([d * d for d in diffs])))
-
-    return stats
 
 
 def by_ticker(model_id: str, window_days: int = 30) -> list[dict[str, Any]]:
-    repo = _get_repo()
-    since = datetime.now(timezone.utc) - timedelta(days=window_days)
-    rows = repo.list_by_model_id(model_id, since=since, limit=500)
-    out: dict[str, dict[str, Any]] = {}
-    for r in rows:
-        slot = out.setdefault(r.ticker, {
-            "ticker": r.ticker, "total": 0, "resolved": 0,
-            "hits": 0, "rs": [],
-        })
-        slot["total"] += 1
-        if r.resolved_at:
-            slot["resolved"] += 1
-            if r.is_correct:
-                slot["hits"] += 1
-            if r.realized_R is not None:
-                slot["rs"].append(r.realized_R)
+    rows = prediction_log.of_model(model_id, window_days)
     return [
         {
-            "ticker": s["ticker"], "total": s["total"], "resolved": s["resolved"],
-            "hit_rate": (s["hits"] / s["resolved"]) if s["resolved"] else None,
-            "avg_R": (float(np.mean(s["rs"])) if s["rs"] else None),
+            "ticker": ticker,
+            "total": len(own),
+            "resolved": sum(f.resolved_at is not None for f in own),
+            "hit_rate": _mean(f.is_correct for f in own),
+            "avg_R": _mean(f.realized_r for f in own),
         }
-        for s in out.values()
+        for ticker in sorted({f.ticker for f in rows})
+        for own in [[f for f in rows if f.ticker == ticker]]
     ]
 
 
 def last_predictions(model_id: str, limit: int = 20) -> list[dict[str, Any]]:
-    repo = _get_repo()
-    rows = repo.list_by_model_id(model_id, limit=limit)
-    return [r.model_dump(mode="json") for r in rows[:limit]]
+    return [f.model_dump(mode="json") for f in prediction_log.of_model(model_id, limit=limit)]
