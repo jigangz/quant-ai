@@ -11,10 +11,10 @@ vi.mock("@/api/client", () => ({
   postMetaLabelTrain: vi.fn(),
   getMarket: vi.fn().mockResolvedValue([]),
   predict: vi.fn(),
-  getPortfolio: vi.fn().mockResolvedValue({ positions: [], cash: 10000, total_value: 10000 }),
-  getOrders: vi.fn().mockResolvedValue({ orders: [] }),
-  getTrades: vi.fn().mockResolvedValue({ trades: [] }),
-  placeOrder: vi.fn().mockResolvedValue({ order_id: "o1" }),
+  getPortfolio: vi.fn().mockResolvedValue({ positions: [], cash: 10000, total_equity: 10000 }),
+  listOrders: vi.fn().mockResolvedValue([]),
+  getTrades: vi.fn().mockResolvedValue([]),
+  placeOrder: vi.fn(),
   cancelOrder: vi.fn().mockResolvedValue({}),
   resetPortfolio: vi.fn().mockResolvedValue({}),
   getPortfolioHistory: vi.fn().mockResolvedValue([]),
@@ -22,6 +22,27 @@ vi.mock("@/api/client", () => ({
 import * as client from "@/api/client";
 
 beforeEach(() => vi.clearAllMocks());
+
+describe("TradingPage orders", () => {
+  const order = { symbol: "TSLA", side: "sell", quantity: 10 };
+  const place = async () => {
+    render(<MemoryRouter initialEntries={["/trading?ticker=TSLA&side=sell"]}><TradingPage /></MemoryRouter>, { wrapper: makeQueryWrapper() });
+    fireEvent.click(await screen.findByRole("button", { name: /place sell/i }));
+  };
+
+  it("takes ticker and side from the dashboard link, sends them as the API wants them, and says what happened", async () => {
+    client.placeOrder.mockResolvedValue({ success: true, order: { ...order, status: "filled", fill_price: 401.5 } });
+    await place();
+    expect(await screen.findByText("Sold 10 TSLA at $401.50")).toBeInTheDocument();
+    expect(client.placeOrder.mock.calls[0][0]).toEqual({ ...order, order_type: "market" });
+  });
+
+  it("shows why an order was refused", async () => {
+    client.placeOrder.mockResolvedValue({ success: false, order: { ...order, status: "rejected", reject_reason: "Insufficient position" } });
+    await place();
+    expect(await screen.findByText(/Insufficient position/)).toBeInTheDocument();
+  });
+});
 
 describe("TradingPage meta-label integration", () => {
   it("renders meta-label checkbox (off by default)", async () => {

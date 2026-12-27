@@ -13,22 +13,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { usePromoteModel, useTrain } from "@/api/queries";
-import { useModelsForTickerByLabelType } from "@/api/queries";
+import { usePromoteModel, useTrain, useModelsForTickerByLabelType } from "@/api/queries";
+import { FEATURES } from "@/lib/features";
+import { headlineOf, headlineValue } from "@/lib/metrics";
 
-// V4 Pivot · Phase 2 · Sub 4 Modeling Dialog (MVP)
-//
-// TradingView-style "indicators & strategies" modal, slimmed for MVP:
-// - Top segmented control: 预测目标 (direction / volatility)
-// - Three tabs: 我的模型 (per-ticker list) · 预设模板 · 自定义训练
-// - Promote flow: 点"使用此模型" -> /models/{id}/promote -> dialog closes
-// - Custom train flow: 点"训练" -> /train -> 训完自动 promote + 关
-//
-// Deferred (polish for post-MVP): Optuna control, progress-bar streaming,
-// preset library expansion, model deletion, search box.
-
-// /train (legacy direction/volatility) accepts all 5 model types. Use the
-// stronger XGBoost as default preset since prod has libgomp1 + xgboost wheel.
+// Choose the target (direction or volatility), then use a model that exists or train a new one.
+// A direction model has to be promoted to be used; for volatility the newest model of the ticker is used anyway.
 const PRESETS = {
   direction: [
     { id: "xgb_dir_default", label: "⚡ Fast XGBoost", model_type: "xgboost", horizon_days: 5 },
@@ -41,9 +31,8 @@ const PRESETS = {
 };
 
 const LABEL_TYPES = [
-  { value: "direction", label: "Direction (baseline)" },
-  { value: "volatility", label: "Volatility (V4 P2)" },
-  // meta_label + regime deferred to V4 P3+
+  { value: "direction", label: "Direction" },
+  { value: "volatility", label: "Volatility" },
 ];
 
 export function ModelingDialog({ ticker, children }) {
@@ -58,24 +47,19 @@ export function ModelingDialog({ ticker, children }) {
   const promoteM = usePromoteModel();
   const qc = useQueryClient();
 
-  const handlePromote = async (modelId) => {
-    await promoteM.mutateAsync(modelId);
-    qc.invalidateQueries({ queryKey: ["agent", "technical", ticker] });
+  const done = () => {
+    qc.invalidateQueries({ queryKey: ["agent"] });
     qc.invalidateQueries({ queryKey: ["predict-volatility", ticker] });
-    qc.invalidateQueries({ queryKey: ["models", "byTicker+label", ticker] });
+    qc.invalidateQueries({ queryKey: ["models"] });
     setOpen(false);
   };
+  const handlePromote = (modelId) => promoteM.mutate(modelId, { onSuccess: done });
 
-  const handleTrain = async (payload) => {
-    const res = await trainM.mutateAsync(payload);
-    // Async mode returns { run_id }; sync returns { id }.
-    const modelId = res.id || res.model_id;
-    if (modelId) {
-      await handlePromote(modelId);
-    } else {
-      setOpen(false);  // async mode: dialog closes; runs page tracks progress
-    }
-  };
+  const handleTrain = (payload) =>
+    trainM.mutate(payload, {
+      // The answer is the finished model, or { run_id } when a queue took the job (the Runs tab follows it).
+      onSuccess: (model) => (model.id && labelType === "direction" ? handlePromote(model.id) : done()),
+    });
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -84,7 +68,7 @@ export function ModelingDialog({ ticker, children }) {
         <DialogHeader>
           <DialogTitle>🧪 Modeling · {ticker}</DialogTitle>
           <DialogDescription>
-            Choose a <b>prediction target</b> and modeling approach. V4 Pivot supports multiple targets (direction / volatility).
+            Choose what to predict, then use a model that exists or train a new one.
           </DialogDescription>
         </DialogHeader>
 
@@ -122,7 +106,7 @@ export function ModelingDialog({ ticker, children }) {
             ) : (
               <ul className="divide-y divide-border text-sm">
                 {modelsQ.data.map((m) => (
-                  <ModelRow key={m.id} model={m} onUse={() => handlePromote(m.id)} />
+                  <ModelRow key={m.id} model={m} onUse={labelType === "direction" ? () => handlePromote(m.id) : null} />
                 ))}
               </ul>
             )}
@@ -135,12 +119,13 @@ export function ModelingDialog({ ticker, children }) {
                 <PresetCard
                   key={p.id}
                   preset={p}
+                  features={FEATURES[labelType]}
                   disabled={trainM.isPending}
                   onUse={() =>
                     handleTrain({
                       tickers: [ticker],
                       model_type: p.model_type,
-                      feature_groups: ["ta_basic"],
+                      feature_groups: FEATURES[labelType],
                       horizon_days: p.horizon_days,
                       label_type: labelType,
                       save_model: true,
@@ -183,7 +168,7 @@ export function ModelingDialog({ ticker, children }) {
                 handleTrain({
                   tickers: [ticker],
                   model_type: customModelType,
-                  feature_groups: ["ta_basic"],
+                  feature_groups: FEATURES[labelType],
                   horizon_days: customHorizon,
                   label_type: labelType,
                   save_model: true,
@@ -195,9 +180,8 @@ export function ModelingDialog({ ticker, children }) {
           </TabsContent>
         </Tabs>
 
-        {trainM.isError && (
-          <p className="text-xs text-down">Training failed: {String(trainM.error?.message ?? trainM.error)}</p>
-        )}
+        {trainM.isError && <p className="text-xs text-down">Training failed: {trainM.error.message}</p>}
+        {promoteM.isError && <p className="text-xs text-down">{promoteM.error.message}</p>}
 
         <DialogFooter>
           <Button variant="outline" onClick={() => setOpen(false)}>
@@ -210,13 +194,7 @@ export function ModelingDialog({ ticker, children }) {
 }
 
 function ModelRow({ model, onUse }) {
-  const metrics = model.metrics ?? {};
-  const perf =
-    metrics.val_auc != null
-      ? `AUC ${Number(metrics.val_auc).toFixed(3)}`
-      : metrics.val_mae != null
-        ? `MAE ${Number(metrics.val_mae).toFixed(4)}`
-        : "—";
+  const perf = `${headlineOf(model.label_type).label} ${headlineValue(model)?.toFixed(3) ?? "—"}`;
   return (
     <li className="flex items-center justify-between py-2.5">
       <div className="min-w-0">
@@ -225,14 +203,16 @@ function ModelRow({ model, onUse }) {
           {model.model_type} · {perf} · h={model.horizon_days ?? 5}
         </div>
       </div>
-      <Button size="sm" onClick={onUse}>
-        Use this model
-      </Button>
+      {onUse && (
+        <Button size="sm" onClick={onUse}>
+          Use this model
+        </Button>
+      )}
     </li>
   );
 }
 
-function PresetCard({ preset, disabled, onUse }) {
+function PresetCard({ preset, features, disabled, onUse }) {
   return (
     <button
       type="button"
@@ -242,7 +222,7 @@ function PresetCard({ preset, disabled, onUse }) {
     >
       <div className="text-sm font-semibold">{preset.label}</div>
       <div className="text-[11px] text-muted mt-1">
-        {preset.model_type} · horizon {preset.horizon_days}d · default ta_basic
+        {preset.model_type} · horizon {preset.horizon_days}d · {features.join(", ")}
       </div>
       <div className="text-[11px] text-accent mt-2">Click to train →</div>
     </button>
@@ -252,7 +232,7 @@ function PresetCard({ preset, disabled, onUse }) {
 function EmptyMine({ labelType }) {
   return (
     <div className="text-xs text-muted py-6 text-center border border-dashed border-border rounded">
-      No models yet for label_type=<b>{labelType}</b>.
+      No <b>{labelType}</b> model has been trained on this ticker yet.
       <br />
       Train one from the <b>Presets</b> or <b>Custom Train</b> tab.
     </div>

@@ -4,6 +4,7 @@ import { makeQueryWrapper } from "../../_helpers/queryWrapper";
 import MetaSparkline from "@/features/signal-console/MetaSparkline";
 
 vi.mock("@/api/client", () => ({
+  getMarket: vi.fn(async () => [{ date: "2026-12-24" }, { date: "2026-12-23" }]), // newest first
   getMetaLabelModels: vi.fn(),
   postSignalScore: vi.fn(),
   getMetaCoverage: vi.fn(),
@@ -40,6 +41,7 @@ describe("MetaSparkline", () => {
       wrapper: makeQueryWrapper(),
     });
     await waitFor(() => expect(container.querySelector("svg,canvas")).toBeTruthy());
+    expect(client.postSignalScore.mock.calls.map(([body]) => body.timestamp)).toEqual(["2026-12-23", "2026-12-24"]);
   });
 
   it("renders nothing when no meta-model for ticker", async () => {

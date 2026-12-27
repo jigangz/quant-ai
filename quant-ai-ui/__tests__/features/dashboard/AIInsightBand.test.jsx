@@ -3,8 +3,8 @@ import { describe, it, expect } from "vitest";
 import { AIInsightBand } from "@/features/dashboard/AIInsightBand";
 
 const mockTechnical = {
-  prediction: 1,
-  probability: { up: 0.68, down: 0.32 },
+  prediction: "up",
+  probability: 0.68,
   confidence: "high",
   summary: "主因 RSI 超卖反弹 + MA 金叉 + 正面新闻情绪。",
   top_features: [
@@ -12,7 +12,7 @@ const mockTechnical = {
     { name: "MA 10", contribution: 0.21, direction: "up" },
     { name: "情绪", contribution: 0.12, direction: "up" },
   ],
-  horizon: 5,
+  model_horizon_days: 5,
 };
 
 describe("AIInsightBand", () => {
@@ -26,7 +26,9 @@ describe("AIInsightBand", () => {
   it("renders bullish direction and high confidence", () => {
     render(<AIInsightBand data={mockTechnical} />);
     expect(screen.getByText(/Bullish/)).toBeInTheDocument();
-    expect(screen.getByText(/High/)).toBeInTheDocument();
+    expect(screen.getByText(/high confidence/)).toBeInTheDocument();
+    expect(screen.getByText("P(up) 0.68")).toBeInTheDocument();
+    expect(screen.getByText("+0.280")).toBeInTheDocument(); // a SHAP value, not a percentage
   });
 
   it("renders top 3 features", () => {

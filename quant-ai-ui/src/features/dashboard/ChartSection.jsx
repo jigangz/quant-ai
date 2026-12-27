@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createChart } from "lightweight-charts";
+import { startOf } from "@/lib/ranges";
 import { PerformancePills } from "./PerformancePills";
 
 // Hex colors for Lightweight Charts canvas — CSS vars not supported in canvas context
@@ -12,39 +13,13 @@ const CHART_COLORS = {
   down: "#e11d48",
 };
 
-const RANGE_TO_DAYS = {
-  "1D": 1,
-  "5D": 5,
-  "1M": 30,
-  "6M": 180,
-  "YTD": null,
-  "1Y": 365,
-  "5Y": 1825,
-  "10Y": 3650,
-  "ALL": null,
-};
-
-function filterCandlesByRange(candles, rangeKey) {
-  if (!candles.length) return candles;
-  const sorted = [...candles].sort((a, b) => new Date(a.date) - new Date(b.date));
-  const last = sorted[sorted.length - 1];
-  if (rangeKey === "ALL") return sorted;
-  if (rangeKey === "YTD") {
-    const start = new Date(new Date(last.date).getFullYear(), 0, 1);
-    return sorted.filter((c) => new Date(c.date) >= start);
-  }
-  const days = RANGE_TO_DAYS[rangeKey];
-  if (!days) return sorted;
-  const cutoff = new Date(new Date(last.date).getTime() - days * 24 * 3600 * 1000);
-  return sorted.filter((c) => new Date(c.date) >= cutoff);
-}
-
+/** `candles`: daily bars, oldest first. */
 export function ChartSection({ candles = [], isLoading = false }) {
   const containerRef = useRef(null);
   const [range, setRange] = useState("6M");
 
   useEffect(() => {
-    if (!containerRef.current || !candles || candles.length === 0) return;
+    if (!containerRef.current || candles.length === 0) return;
 
     const chart = createChart(containerRef.current, {
       width: containerRef.current.clientWidth,
@@ -70,9 +45,9 @@ export function ChartSection({ candles = [], isLoading = false }) {
       wickDownColor: CHART_COLORS.down,
     });
 
-    const filtered = filterCandlesByRange(candles, range);
+    const start = startOf(range, candles.at(-1).date);
     series.setData(
-      filtered.map((c) => ({
+      candles.filter((c) => c.date >= start).map((c) => ({
         time: c.date,
         open: c.open,
         high: c.high,
@@ -96,13 +71,12 @@ export function ChartSection({ candles = [], isLoading = false }) {
   }, [candles, range]);
 
   return (
-    <div className="bg-surface border border-surface-border rounded-md p-3 mb-4">
-      <div className="flex justify-between items-center mb-2">
-        <div className="text-sm font-bold text-foreground">Chart ›</div>
-        <div className="text-[10px] text-muted">Full Chart · &lt;/&gt;</div>
-      </div>
+    <div id="chart" className="bg-surface border border-surface-border rounded-md p-3 mb-4">
+      <h3 className="text-sm font-bold text-foreground mb-2">Chart</h3>
       {isLoading ? (
         <div className="h-[380px] bg-surface-muted rounded animate-pulse" />
+      ) : candles.length === 0 ? (
+        <div className="h-24 flex items-center justify-center text-xs text-muted">No prices for this ticker</div>
       ) : (
         <div ref={containerRef} className="w-full h-[380px]" />
       )}

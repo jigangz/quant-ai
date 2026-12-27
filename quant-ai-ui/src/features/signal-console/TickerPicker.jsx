@@ -1,20 +1,10 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { loadWatchlist } from "@/lib/watchlist";
 
-const STORAGE_KEY = "quant-ai:watchlist";
 const MAX_SELECTED = 10;
 
 export default function TickerPicker({ selected = [], onChange }) {
-  const [available, setAvailable] = useState([]);
-
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setAvailable(raw ? JSON.parse(raw) : []);
-    } catch {
-      setAvailable([]);
-    }
-  }, []);
+  const [available] = useState(() => [...new Set([...selected, ...loadWatchlist()])]);
 
   const toggle = (t) => {
     if (selected.includes(t)) {
@@ -35,7 +25,7 @@ export default function TickerPicker({ selected = [], onChange }) {
           onClick={() => toggle(t)}
           className={`px-2 py-1 text-xs rounded border ${
             selected.includes(t)
-              ? "bg-emerald-600/20 border-emerald-600/50 text-emerald-300"
+              ? "bg-accent/10 border-accent/50 text-accent"
               : "bg-surface-muted border-surface-border text-muted hover:text-foreground"
           }`}
         >

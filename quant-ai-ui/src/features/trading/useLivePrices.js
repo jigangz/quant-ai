@@ -1,59 +1,46 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
+import { BASE, useServer } from "../../api/server";
 import { useLiveStore } from "../../stores/liveStore";
 
-const WS_BASE = (import.meta.env.VITE_API_BASE || "http://localhost:8000").replace(/^http/, "ws");
-const WS_URL = `${WS_BASE}/api/trading/ws/prices`;
+const WS_URL = `${BASE.replace(/^http/, "ws")}/api/trading/ws/prices`;
 
-export function useLivePrices() {
-  const wsRef = useRef(null);
-  const reconnectTimerRef = useRef(null);
+/** While the live server is up: simulated ticks around the last daily close of these symbols, into the live store. */
+export function useLivePrices(symbols) {
+  const live = useServer((s) => s.mode === "live");
   const { updatePrice, setConnectionStatus } = useLiveStore();
+  const wanted = symbols.join(",");
 
   useEffect(() => {
+    if (!live) return;
     let mounted = true;
+    let ws, retry;
 
-    const connect = () => {
-      if (!mounted) return;
+    const connect = (wait) => {
       setConnectionStatus("connecting");
-      const ws = new WebSocket(WS_URL);
-      wsRef.current = ws;
-
+      ws = new WebSocket(WS_URL);
       ws.onopen = () => {
-        if (!mounted) return;
+        wait = 1000;
         setConnectionStatus("connected");
+        ws.send(JSON.stringify({ action: "subscribe", symbols: wanted.split(",") }));
       };
-      ws.onmessage = (event) => {
-        if (!mounted) return;
-        try {
-          const msg = JSON.parse(event.data);
-          if (msg.ticker && msg.price != null) {
-            updatePrice(msg.ticker, msg.price, msg.timestamp || Date.now());
-          }
-        } catch (_err) {
-          // ignore parse errors
-        }
-      };
-      ws.onerror = () => {
-        if (!mounted) return;
-        setConnectionStatus("error");
+      ws.onmessage = ({ data }) => {
+        const msg = JSON.parse(data);
+        if (msg.type !== "price_update") return;
+        Object.values(msg.data).forEach((u) => updatePrice(u.symbol, u.price, u.timestamp));
       };
       ws.onclose = () => {
         if (!mounted) return;
         setConnectionStatus("disconnected");
-        // reconnect with 1s backoff, max 10s
-        reconnectTimerRef.current = setTimeout(connect, 1000);
+        retry = setTimeout(connect, wait, Math.min(wait * 2, 30_000));
       };
     };
-
-    connect();
+    connect(1000);
 
     return () => {
       mounted = false;
-      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
-      if (wsRef.current) {
-        wsRef.current.onclose = null;
-        wsRef.current.close();
-      }
+      clearTimeout(retry);
+      ws.close();
+      setConnectionStatus("disconnected");
     };
-  }, [updatePrice, setConnectionStatus]);
+  }, [live, wanted, updatePrice, setConnectionStatus]);
 }

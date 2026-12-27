@@ -15,10 +15,16 @@ export const fmtVolume = (v) => {
 
 export const fmtDate = (iso) => {
   if (!iso) return "—";
+  // A plain date has no time zone; read as local time, "2026-12-24" would be Dec 23 west of Greenwich.
+  const zone = String(iso).length === 10 ? { timeZone: "UTC" } : {};
   return new Date(iso).toLocaleDateString("en-US", {
-    year: "numeric", month: "short", day: "numeric",
+    year: "numeric", month: "short", day: "numeric", ...zone,
   });
 };
+
+/** A signed number that is not a percentage, e.g. a SHAP value. */
+export const fmtSigned = (v, dp = 3) =>
+  v == null || isNaN(v) ? "—" : `${v >= 0 ? "+" : ""}${Number(v).toFixed(dp)}`;
 
 export const fmtDatetime = (iso) => {
   if (!iso) return "—";

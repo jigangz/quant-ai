@@ -9,6 +9,7 @@ import { useScreenerTickers } from "../api/queries";
 import ScreenerTable from "../features/screener/ScreenerTable";
 import { RefreshCw, BarChart2 } from "lucide-react";
 import { cn } from "../lib/utils";
+import { fmtDate } from "../lib/formatters";
 
 const SORT_OPTIONS = [
   { value: "change_pct", label: "Change %" },
@@ -47,7 +48,7 @@ export default function ScreenerPage() {
     <div className="space-y-6">
       <PageHeader
         title="Stock Screener"
-        subtitle="Real-time market overview for top tickers"
+        subtitle={`Ten large US stocks, daily closes${data?.length ? ` up to ${fmtDate(data[0].data.rows.at(-1).date)}` : ""}. Click one for its forecast.`}
         actions={
           <div className="flex items-center gap-2">
             <select
@@ -67,11 +68,11 @@ export default function ScreenerPage() {
         }
       />
 
-      {error && <ErrorState message={error.message} onRetry={() => refetch()} />}
+      {error && <ErrorState error={error} onRetry={() => refetch()} />}
 
       <Card className="relative">
         {isLoading && <LoadingOverlay label="Loading tickers…" />}
-        <CardContent className="p-0">
+        <CardContent className="p-0 overflow-x-auto">
           {!isLoading && rows.length === 0 && !error ? (
             <EmptyState
               icon={BarChart2}

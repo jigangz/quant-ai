@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
@@ -6,10 +7,24 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import ErrorState from "../../components/ErrorState";
 import { usePlaceOrder } from "../../api/queries";
 import { useMetaLabelModels, useSignalScorePreview } from "@/api/signalQueries";
+import { fmtPrice, fmtSigned } from "@/lib/formatters";
+import { metaOf } from "@/lib/metrics";
+
+/** What became of an order, in one line. */
+function Outcome({ data: { success, order, message } }) {
+  if (!success) return <div className="text-sm text-down">Not placed: {order?.reject_reason || message}</div>;
+  if (order.status !== "filled") return <div className="text-sm text-up">Order placed, waiting for its price</div>;
+  return (
+    <div className="text-sm text-up">
+      {order.side === "buy" ? "Bought" : "Sold"} {order.quantity} {order.symbol} at ${fmtPrice(order.fill_price)}
+    </div>
+  );
+}
 
 export default function OrderForm() {
-  const [ticker, setTicker] = useState("AAPL");
-  const [side, setSide] = useState("buy");
+  const [params] = useSearchParams();
+  const [ticker, setTicker] = useState(params.get("ticker")?.toUpperCase() || "AAPL");
+  const [side, setSide] = useState(params.get("side") === "sell" ? "sell" : "buy");
   const [type, setType] = useState("market");
   const [qty, setQty] = useState(10);
   const [price, setPrice] = useState("");
@@ -31,15 +46,15 @@ export default function OrderForm() {
     );
   };
 
-  const submit = async (e) => {
+  const submit = (e) => {
     e.preventDefault();
-    const payload = { ticker, side, order_type: type, quantity: Number(qty) };
+    const payload = { symbol: ticker, side, order_type: type, quantity: Number(qty) };
     if (type === "limit") payload.limit_price = Number(price);
     if (metaEnabled && metaModelId) {
       payload.meta_model_id = metaModelId;
       payload.score_threshold = metaThreshold;
     }
-    await place.mutateAsync(payload);
+    place.mutate(payload);
   };
 
   return (
@@ -104,11 +119,10 @@ export default function OrderForm() {
               >
                 <option value="">— select a model —</option>
                 {(metaModels.data || []).map((m) => {
-                  const prim = m.extras?.meta_label?.primary?.strategy_name || "—";
-                  const auc = m.extras?.meta_label?.cv?.metrics?.auc_mean ?? 0;
+                  const { strategy, auc } = metaOf(m);
                   return (
                     <option key={m.model_id} value={m.model_id}>
-                      {prim} · {m.model_id.slice(0, 12)}... · AUC {auc.toFixed(2)}
+                      {strategy ?? m.model_id} · AUC {auc?.toFixed(2) ?? "—"}
                       {auc < 0.5 ? " ⚠" : ""}
                     </option>
                   );
@@ -135,20 +149,21 @@ export default function OrderForm() {
               type="button"
               onClick={onPreview}
               disabled={!metaModelId}
-              className="px-3 py-1 text-sm bg-emerald-600/20 border border-emerald-600/40 rounded hover:bg-emerald-600/30 disabled:opacity-50"
+              className="px-3 py-1 text-sm bg-up/10 border border-up/40 rounded hover:bg-up/20 disabled:opacity-50"
             >
               Preview score
             </button>
+            {preview.error && <div className="text-xs text-down">{preview.error.message}</div>}
             {metaScore?.triggered && (
               <div className="p-3 bg-surface-muted rounded text-xs space-y-1">
                 <div>
                   Score: <span className="font-semibold">{metaScore.reliability_score.toFixed(2)}</span>
-                  {" · "}E[R]: {(metaScore.expected_R ?? 0).toFixed(2)}
+                  {" · "}E[R]: {fmtSigned(metaScore.expected_R, 2)}
                 </div>
                 <div className="uppercase font-bold text-sm">
                   Action: <span className={
-                    metaScore.recommended_action === "trade" ? "text-emerald-400"
-                      : metaScore.recommended_action === "skip" ? "text-rose-400" : "text-amber-400"
+                    metaScore.recommended_action === "trade" ? "text-up"
+                      : metaScore.recommended_action === "skip" ? "text-down" : "text-warn"
                   }>{metaScore.recommended_action}</span>
                 </div>
                 {metaScore.sizing_hint && (
@@ -159,7 +174,7 @@ export default function OrderForm() {
               </div>
             )}
             {metaScore && !metaScore.triggered && (
-              <div className="text-xs text-amber-400">
+              <div className="text-xs text-warn">
                 Strategy silent at latest close — {metaScore.reason || "did not trigger"}
               </div>
             )}
@@ -170,7 +185,7 @@ export default function OrderForm() {
         {place.isPending ? "Placing..." : `Place ${side.toUpperCase()}`}
       </Button>
       {place.error && <ErrorState error={place.error} />}
-      {place.data && <div className="text-sm text-up">Order placed · id: {place.data.order_id || place.data.id}</div>}
+      {place.data && <Outcome data={place.data} />}
     </form>
   );
 }

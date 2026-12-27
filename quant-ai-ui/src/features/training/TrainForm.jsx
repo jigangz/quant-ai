@@ -7,6 +7,25 @@ import { Label } from "../../components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
 import ErrorState from "../../components/ErrorState";
 import { useTrain, useModelTypes } from "../../api/queries";
+import { FEATURES } from "../../lib/features";
+import { headlineOf, headlineValue } from "../../lib/metrics";
+
+/** POST /train answers with the finished model, or with a run id when a queue takes the job. */
+function Outcome({ data }) {
+  if (!data.id) {
+    return (
+      <div className="text-sm text-up">
+        Queued as run <code className="font-mono">{data.run_id}</code>. The Runs tab shows when it is done.
+      </div>
+    );
+  }
+  return (
+    <div className="text-sm text-up">
+      Trained {data.name} in {data.training_time_seconds.toFixed(1)}s. {headlineOf(data.label_type).label}{" "}
+      {headlineValue(data)?.toFixed(3) ?? "—"}. It is in the Models tab now.
+    </div>
+  );
+}
 
 const schema = z.object({
   tickers: z.string().min(1, "At least one ticker required"),
@@ -36,14 +55,14 @@ export default function TrainForm() {
 
   const onSubmit = (values) => {
     const payload = {
-      tickers: values.tickers.split(",").map((t) => t.trim()).filter(Boolean),
+      tickers: values.tickers.split(",").map((t) => t.trim().toUpperCase()).filter(Boolean),
       model_type: values.model_type,
       horizon_days: values.horizon_days,
       train_ratio: values.train_ratio,
       val_ratio: values.val_ratio,
       search_mode: values.search_mode,
       search_trials: values.search_trials,
-      feature_groups: ["ta_basic", "momentum"],
+      feature_groups: FEATURES.direction,
     };
     train.mutate(payload);
   };
@@ -66,15 +85,9 @@ export default function TrainForm() {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {(() => {
-                // Backend returns { types: [{ type, class_name, available }], total }
-                // Also defensively handle plain string arrays
-                const FALLBACK = ["logistic", "random_forest", "xgboost", "lightgbm", "catboost", "ensemble"];
-                let list = FALLBACK;
-                if (Array.isArray(modelTypes)) list = modelTypes;
-                else if (Array.isArray(modelTypes?.types)) list = modelTypes.types.map((m) => m.type || m);
-                return list.map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>);
-              })()}
+              {(modelTypes?.types ?? [{ type: "logistic" }]).map(({ type }) => (
+                <SelectItem key={type} value={type}>{type}</SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
@@ -106,15 +119,11 @@ export default function TrainForm() {
       </div>
 
       <Button type="submit" disabled={train.isPending}>
-        {train.isPending ? "Starting..." : "Start Training"}
+        {train.isPending ? "Training..." : "Start Training"}
       </Button>
 
       {train.error && <ErrorState error={train.error} />}
-      {train.data && (
-        <div className="text-sm text-up">
-          Training started · run_id: <code className="font-mono">{train.data.run_id || "—"}</code>
-        </div>
-      )}
+      {train.data && <Outcome data={train.data} />}
     </form>
   );
 }

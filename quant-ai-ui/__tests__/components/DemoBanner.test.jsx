@@ -1,22 +1,21 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import DemoBanner from "@/components/DemoBanner";
+import { useServer } from "@/api/server";
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => useServer.setState({ mode: "checking", asOf: null }));
 
 describe("DemoBanner", () => {
-  it("shows the cold-start notice on first visit", () => {
+  it("says nothing while the server is being asked, or when it is up", () => {
     render(<DemoBanner />);
-    expect(screen.getByRole("note", { name: /demo notice/i })).toBeInTheDocument();
-    expect(screen.getByText(/~30s/)).toBeInTheDocument();
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+    act(() => useServer.setState({ mode: "live" }));
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
   });
 
-  it("dismiss hides it and persists across re-renders", () => {
-    const { unmount } = render(<DemoBanner />);
-    fireEvent.click(screen.getByLabelText(/dismiss demo notice/i));
-    expect(screen.queryByRole("note")).not.toBeInTheDocument();
-    unmount();
+  it("says that the answers are recorded, and from which day", () => {
+    useServer.setState({ mode: "recorded", asOf: "2026-12-24" });
     render(<DemoBanner />);
-    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+    expect(screen.getByRole("note", { name: /demo notice/i })).toHaveTextContent("Recorded demo, data through 2026-12-24.");
   });
 });

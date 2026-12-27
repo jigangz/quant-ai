@@ -1,16 +1,19 @@
 import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import TickerPicker from "@/features/signal-console/TickerPicker";
 import StrategyMatrix from "@/features/signal-console/StrategyMatrix";
 import SignalDetail from "@/features/signal-console/SignalDetail";
 import { useMetaLabelTrain } from "@/api/signalQueries";
+import { META_STRATEGIES } from "@/lib/metrics";
 
 export default function SignalConsolePage() {
   const [params] = useSearchParams();
-  const initialStrategy = params.get("strategy") || null;
+  const only = META_STRATEGIES.find((s) => s === params.get("strategy"));
   const [selectedTickers, setSelectedTickers] = useState(["AAPL", "MSFT", "GOOGL"]);
   const [selection, setSelection] = useState(null);
   const train = useMetaLabelTrain();
+  const qc = useQueryClient();
 
   const onTrain = ({ ticker, strategy }) => {
     train.mutate(
@@ -19,15 +22,13 @@ export default function SignalConsolePage() {
         primary: { source: "strategy", strategy_name: strategy },
         barrier: { tp_k: 2.0, sl_k: 1.0, timeout_days: 5, vol_source: "realized_sigma" },
         cv: { n_splits: 5, embargo_pct: 0.01 },
-        // /api/meta-label/train schema accepts: xgboost | lightgbm | ensemble.
-        // xgboost is the default per spec — works on Render after the
-        // libgomp1 install (Dockerfile c305be0).
         model: { type: "xgboost" },
         window: { lookback_days: 730, feature_group: "ta_basic" },
       },
       {
         onSuccess: (data) => {
           setSelection({ ticker, strategy, model_id: data.model_id });
+          qc.invalidateQueries({ queryKey: ["meta-label-models", ticker] });
         },
       },
     );
@@ -38,8 +39,11 @@ export default function SignalConsolePage() {
       <header className="space-y-1">
         <h1 className="text-2xl font-semibold">Signal Console</h1>
         <p className="text-sm text-muted">
-          Meta-label signal quality across strategies × tickers. Click a cell to preview its latest signal score.
-          {initialStrategy && <span className="ml-2 text-emerald-400">· filtered: {initialStrategy}</span>}
+          How far can a strategy&apos;s signals be trusted? A second model learned, per stock and strategy, which signals
+          reached their target. Click a cell to score the latest one.
+          {only && (
+            <Link to="/signal-console" className="ml-2 text-accent hover:underline">Showing {only} only, show all</Link>
+          )}
         </p>
       </header>
 
@@ -47,12 +51,17 @@ export default function SignalConsolePage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2">
-          <StrategyMatrix tickers={selectedTickers} onSelect={setSelection} onTrain={onTrain} />
+          <StrategyMatrix
+            tickers={selectedTickers}
+            strategies={only ? [only] : META_STRATEGIES}
+            onSelect={setSelection}
+            onTrain={onTrain}
+          />
           {train.isPending && (
-            <div className="mt-2 text-xs text-amber-400">Training meta-model... (may take ~5s)</div>
+            <div className="mt-2 text-xs text-warn">Training meta-model... (may take ~5s)</div>
           )}
           {train.isError && (
-            <div className="mt-2 text-xs text-rose-400">
+            <div className="mt-2 text-xs text-down">
               Train failed: {String(train.error?.message || "unknown")}
             </div>
           )}

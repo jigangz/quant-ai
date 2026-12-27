@@ -9,12 +9,12 @@ const STEPS = [
   {
     title: "Screener",
     to: "/screener",
-    body: "Scan tickers and spot AI signals at a glance — this is the entry point.",
+    body: "Ten large US stocks with their last close and 30-day line. Click one for its forecast.",
   },
   {
     title: "Dashboard",
     to: "/dashboard",
-    body: "One-screen deep dive: model prediction, SHAP explanation and an AI-written summary.",
+    body: "One stock on one screen: the 5-day forecast, what drove it, how much it may move, and the models behind it.",
   },
   {
     title: "Portfolio",
@@ -24,7 +24,7 @@ const STEPS = [
   {
     title: "Leaderboard & Ablation",
     to: "/leaderboard",
-    body: "Honest scoreboard: live hit-rates from the prediction log and feature-ablation deltas.",
+    body: "Every model with its score on data it had not seen and its live hit rate; ablation shows what extra features add.",
   },
 ];
 

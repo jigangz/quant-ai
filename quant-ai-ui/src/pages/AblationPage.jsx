@@ -5,11 +5,11 @@ import AblationMatrix from "@/features/ablation/AblationMatrix";
 const DEFAULT_TARGETS = ["direction", "volatility", "meta_label"];
 const DEFAULT_FEATURE_SETS = [
   { name: "ta_basic", groups: ["ta_basic"] },
-  { name: "ta_basic + sentiment", groups: ["ta_basic", "sentiment"] },
+  { name: "ta_basic + momentum + realized_vol", groups: ["ta_basic", "momentum", "realized_vol"] },
 ];
 
 export default function AblationPage() {
-  const [ticker, setTicker] = useState("");
+  const [ticker, setTicker] = useState("AAPL");
   const [result, setResult] = useState(null);
   const run = useAblationRun();
 
@@ -33,8 +33,8 @@ export default function AblationPage() {
       <header>
         <h1 className="text-2xl font-semibold">Ablation</h1>
         <p className="text-sm text-muted">
-          Train 6 models (3 targets × 2 feature sets) with default params for fair comparison.
-          Quantifies sentiment&apos;s contribution per target.
+          Do more features help? Trains six models with the same settings (three targets, each with moving averages only and
+          with momentum and the volatility of returns added) and compares them on data they had not seen.
         </p>
       </header>
 
@@ -76,13 +76,8 @@ export default function AblationPage() {
               {result.summary.interpretation}
             </div>
           )}
-          {result.summary?.sentiment_note && (
-            <div className="p-3 bg-surface-muted text-muted text-xs rounded">
-              ℹ️ {result.summary.sentiment_note}
-            </div>
-          )}
           <div className="text-[10px] text-muted">
-            Elapsed {result.elapsed_seconds}s · model_type {result.model_type}
+            {result.ticker}, {result.model_type}, trained in {result.elapsed_seconds}s
           </div>
         </>
       )}

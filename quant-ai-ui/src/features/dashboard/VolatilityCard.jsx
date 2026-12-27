@@ -1,10 +1,6 @@
 import { usePredictedVolatility, useModelsForTickerByLabelType } from "@/api/queries";
-import MetaSparkline from "@/features/signal-console/MetaSparkline";
 
-// V4 Pivot · Phase 2 · FE-ENH-6
-// Dashboard card showing forward-looking realized volatility prediction.
-// - Calls POST /predict/volatility with promoted vol model.
-// - Gracefully shows a "no vol model" empty state until Harry trains one.
+// Forward-looking realized volatility from the newest volatility model trained on this ticker.
 
 function formatPct(x) {
   if (x == null || Number.isNaN(x)) return "—";
@@ -16,69 +12,55 @@ function bandForVol(vol) {
   if (vol == null) return { label: "—", color: "text-muted" };
   if (vol < 0.15) return { label: "Low volatility", color: "text-up" };
   if (vol < 0.30) return { label: "Moderate volatility", color: "text-foreground" };
-  if (vol < 0.50) return { label: "High volatility", color: "text-amber-600" };
+  if (vol < 0.50) return { label: "High volatility", color: "text-warn" };
   return { label: "Very high volatility", color: "text-down" };
 }
 
 export function VolatilityCard({ ticker, horizonDays = 5 }) {
-  // Check if any vol model exists for this ticker first — cheap registry call.
+  // Is there a volatility model for this ticker at all?
   const modelsQ = useModelsForTickerByLabelType(ticker, "volatility");
-  const hasVolModel = (modelsQ.data ?? []).length > 0;
-  const preferredVolModel = hasVolModel ? modelsQ.data[0] : null;
-
-  // Only call /predict/volatility if a model exists (otherwise endpoint returns
-  // graceful error, but we save a roundtrip and surface a clearer empty state).
-  const predQ = usePredictedVolatility(
-    ticker,
-    preferredVolModel?.id ?? null,
-    horizonDays,
-  );
+  const model = modelsQ.data?.[0];
+  const predQ = usePredictedVolatility(model && ticker, model?.id, horizonDays);
 
   const vol = predQ.data?.success ? predQ.data.predicted_volatility : null;
   const band = bandForVol(vol);
 
   return (
-    <section className="rounded-lg border border-border bg-white p-4 mb-4">
-      <div className="flex items-baseline justify-between mb-2">
-        <h3 className="text-sm font-bold text-foreground">
-          📊 Predicted Volatility · {horizonDays}D annualized
-        </h3>
-        <span className="text-[10px] text-muted">V4 Phase 2</span>
-      </div>
+    <section id="volatility" className="rounded-lg border border-surface-border bg-surface p-4 mb-4">
+      <h3 className="text-sm font-bold text-foreground mb-2">
+        📊 Predicted volatility, next {horizonDays} trading days, annualized
+      </h3>
 
-      {!hasVolModel ? (
-        <EmptyState ticker={ticker} />
-      ) : predQ.isLoading ? (
+      {modelsQ.isLoading || predQ.isLoading ? (
         <div className="text-sm text-muted py-4">Loading…</div>
+      ) : !model ? (
+        <EmptyState ticker={ticker} />
       ) : predQ.data?.success ? (
         <ResultView
           vol={vol}
           band={band}
-          modelName={preferredVolModel?.name}
-          modelMetrics={preferredVolModel?.metrics}
+          modelName={model.name}
+          modelMetrics={model.metrics}
         />
       ) : (
         <div className="text-xs text-down py-2">
-          {predQ.data?.error ?? "Prediction failed"}
+          {predQ.data?.error ?? predQ.error?.message ?? "Prediction failed"}
         </div>
       )}
-      <MetaSparkline ticker={ticker} />
     </section>
   );
 }
 
 function EmptyState({ ticker }) {
   return (
-    <div className="text-xs text-muted py-3 border border-dashed border-border rounded px-3">
-      No volatility model trained yet for {ticker} (label_type=volatility).
-      <br />
-      Open <span className="font-medium">🧪 Modeling</span> and select "Prediction target → Volatility" to train one.
+    <div className="text-xs text-muted py-3 border border-dashed border-surface-border rounded px-3">
+      No volatility model has been trained on {ticker} yet. "Pick or train a model" below can train one.
     </div>
   );
 }
 
 function ResultView({ vol, band, modelName, modelMetrics }) {
-  const mae = modelMetrics?.val_mae ?? modelMetrics?.test_mae;
+  const mae = modelMetrics?.test_mae;
   return (
     <div>
       <div className="flex items-baseline gap-3">
@@ -92,7 +74,7 @@ function ResultView({ vol, band, modelName, modelMetrics }) {
           </span>
         )}
         {mae != null && (
-          <span>· val MAE = {Number(mae).toFixed(4)}</span>
+          <span>· off by {(mae * 100).toFixed(0)} points on average on days it had not seen</span>
         )}
       </div>
     </div>

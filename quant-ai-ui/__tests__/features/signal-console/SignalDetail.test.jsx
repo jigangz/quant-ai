@@ -41,6 +41,15 @@ describe("SignalDetail", () => {
     await waitFor(() => expect(screen.getByText(/silent|did not trigger/i)).toBeInTheDocument());
   });
 
+  it("shows why a score could not be made", async () => {
+    client.postSignalScore.mockRejectedValue(new Error("API error 404: meta_model_not_found"));
+    render(
+      <SignalDetail selection={{ ticker: "AAPL", strategy: "rsi_strategy", model_id: "gone" }} />,
+      { wrapper: makeQueryWrapper() },
+    );
+    expect(await screen.findByText(/meta_model_not_found/)).toBeInTheDocument();
+  });
+
   it("renders nothing when selection is null", () => {
     const { container } = render(<SignalDetail selection={null} />, { wrapper: makeQueryWrapper() });
     expect(container.textContent.toLowerCase()).toContain("select a cell");

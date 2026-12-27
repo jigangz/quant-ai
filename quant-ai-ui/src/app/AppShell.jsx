@@ -29,7 +29,7 @@ export default function AppShell() {
         <TopNavBar />
         <DemoBanner />
         <main className="flex-1 overflow-y-auto">
-          <ErrorBoundary>
+          <ErrorBoundary key={pathname}>
             {fullBleed ? (
               <Outlet />
             ) : (
@@ -40,7 +40,7 @@ export default function AppShell() {
           </ErrorBoundary>
         </main>
       </div>
-      <GlobalRagButton bottom={24} right={onDashboard ? 304 : 24} />
+      <GlobalRagButton className={onDashboard ? "right-6 lg:right-[304px]" : "right-6"} />
       <Tour />
     </div>
   );

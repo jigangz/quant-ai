@@ -1,31 +1,10 @@
-import { useState } from "react";
-import { X, Rocket } from "lucide-react";
+import { Rocket } from "lucide-react";
+import { useServer } from "@/api/server";
 
-const KEY = "quant-ai:demo-banner-dismissed";
-
-/**
- * Cold-visitor banner: the live demo runs on a free-tier backend that sleeps,
- * so the first API call can take ~30s. Saying so beats looking broken.
- */
+/** Shown while the site answers from the recording: what the visitor sees, from which day, and why. */
 export default function DemoBanner() {
-  const [open, setOpen] = useState(() => {
-    try {
-      return localStorage.getItem(KEY) !== "1";
-    } catch {
-      return true;
-    }
-  });
-
-  if (!open) return null;
-
-  const dismiss = () => {
-    setOpen(false);
-    try {
-      localStorage.setItem(KEY, "1");
-    } catch {
-      /* private mode — banner just won't persist dismissal */
-    }
-  };
+  const { mode, asOf } = useServer();
+  if (mode !== "recorded") return null;
 
   return (
     <div
@@ -35,18 +14,10 @@ export default function DemoBanner() {
     >
       <Rocket className="h-3.5 w-3.5 text-accent shrink-0" />
       <span>
-        Live demo on a free-tier backend — the first request can take ~30s while the
-        server wakes up. Try <strong>AAPL</strong>, <strong>MSFT</strong> or{" "}
-        <strong>NVDA</strong>.
+        <strong>Recorded demo{asOf && `, data through ${asOf}`}.</strong> The live server runs on a free tier and is
+        asleep, so you see answers it gave earlier. Training and paper trading need it awake; the page switches to live
+        data by itself once it is up.
       </span>
-      <button
-        type="button"
-        aria-label="Dismiss demo notice"
-        onClick={dismiss}
-        className="ml-auto text-muted hover:text-foreground"
-      >
-        <X className="h-3.5 w-3.5" />
-      </button>
     </div>
   );
 }

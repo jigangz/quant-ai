@@ -4,7 +4,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { HelpCircle, X } from "lucide-react";
 import { ragAnswer } from "@/api/client";
 
-export function GlobalRagButton({ bottom = 24, right = 24 }) {
+export function GlobalRagButton({ className = "right-6" }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const ask = useMutation({ mutationFn: (q) => ragAnswer({ query: q, top_k: 5 }) });
@@ -20,8 +20,7 @@ export function GlobalRagButton({ bottom = 24, right = 24 }) {
       <Dialog.Trigger asChild>
         <button
           aria-label="RAG Q&A"
-          style={{ bottom, right }}
-          className="fixed w-14 h-14 rounded-full bg-accent text-accent-foreground shadow-lg hover:scale-105 transition-transform z-50 flex items-center justify-center"
+          className={`fixed bottom-6 ${className} w-14 h-14 rounded-full bg-accent text-accent-foreground shadow-lg hover:scale-105 transition-transform z-50 flex items-center justify-center`}
         >
           <HelpCircle size={24} />
         </button>
@@ -67,7 +66,7 @@ export function GlobalRagButton({ bottom = 24, right = 24 }) {
             </div>
           )}
           {ask.isError && (
-            <div className="text-sm text-down">Q&A service is temporarily unavailable. Please try again later.</div>
+            <div className="text-sm text-down">{ask.error.message}</div>
           )}
         </Dialog.Content>
       </Dialog.Portal>

@@ -1,38 +1,66 @@
-const BASE = import.meta.env.VITE_API_BASE || "http://localhost:8000";
+import { BASE, decide, fallBack, useServer } from "./server";
+import { recorded } from "./snapshot";
+
+const SLOW_MS = 25_000;
+const ASLEEP =
+  "The live server is asleep right now (free tier), and this is not part of the recorded demo. It is being woken up in the background, so try again in a minute.";
+
+/** What a failed call says: FastAPI puts a string, an object or a list of field errors into `detail`. */
+function reasonOf(text) {
+  try {
+    const { detail } = JSON.parse(text);
+    if (Array.isArray(detail)) return detail.map((d) => `${d.loc?.at(-1)}: ${d.msg}`).join("; ");
+    return detail?.message || detail?.error || String(detail);
+  } catch {
+    return text;
+  }
+}
+
+async function live(path, options) {
+  const res = await fetch(`${BASE}${path}`, { headers: { "Content-Type": "application/json" }, ...options });
+  if (!res.ok) {
+    throw Object.assign(new Error(`API error ${res.status}: ${reasonOf(await res.text())}`), { status: res.status });
+  }
+  return res.json();
+}
 
 /**
- * Base fetch wrapper
+ * Ask the API; while it is asleep, answer from the recording.
+ * An API that fails, or takes longer than SLOW_MS, switches the site to the recording, if the recording has the answer.
  */
 async function request(path, options = {}) {
-  const res = await fetch(`${BASE}${path}`, {
-    headers: {
-      "Content-Type": "application/json",
-    },
-    ...options,
-  });
-
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`API error ${res.status}: ${text}`);
+  const [method, body] = [options.method ?? "GET", options.body && JSON.parse(options.body)];
+  await decide();
+  if (useServer.getState().mode === "recorded") {
+    const answer = await recorded(method, path, body);
+    if (answer === undefined) throw new Error(ASLEEP);
+    return answer;
   }
 
-  return res.json();
+  const answer = live(path, options);
+  let timer;
+  const slow = new Promise((resolve) => (timer = setTimeout(resolve, SLOW_MS, "slow")));
+  try {
+    const first = await Promise.race([answer, slow]);
+    if (first !== "slow") return first;
+  } catch (error) {
+    if (error.status && error.status < 500) throw error; // an answer, only not the one hoped for
+  } finally {
+    clearTimeout(timer);
+  }
+  const known = await recorded(method, path, body);
+  if (known === undefined) return answer;
+  answer.catch(() => {});
+  fallBack();
+  return known;
 }
 
 // ===================================
 // Market Data
 // ===================================
-export function getMarket(tickerOrOpts, lookback) {
-  let ticker, qs;
-  if (tickerOrOpts && typeof tickerOrOpts === "object") {
-    const { ticker: t, period, lookback: lb } = tickerOrOpts;
-    ticker = t;
-    qs = period ? `&period=${encodeURIComponent(period)}` : lb ? `&lookback=${lb}` : "";
-  } else {
-    ticker = tickerOrOpts;
-    qs = lookback ? `&lookback=${lookback}` : "";
-  }
-  return request(`/data/market?ticker=${encodeURIComponent(ticker)}${qs}`);
+/** Daily bars, newest first. */
+export function getMarket(ticker, limit = 30) {
+  return request(`/data/market?ticker=${encodeURIComponent(ticker)}&limit=${limit}`);
 }
 
 // ===================================
@@ -170,8 +198,8 @@ export function placeOrder(payload) {
   });
 }
 
-export function listOrders(status = "all", limit = 50) {
-  return request(`/api/trading/orders?status=${status}&limit=${limit}`);
+export function listOrders(limit = 50) {
+  return request(`/api/trading/orders?limit=${limit}`);
 }
 
 export function cancelOrder(orderId) {
@@ -190,33 +218,14 @@ export function getTrades(limit = 50) {
   return request(`/api/trading/trades?limit=${limit}`);
 }
 
-// ===================================
-// Screener (uses market data)
-// ===================================
-export function getMarketMulti(tickers) {
-  return Promise.all(tickers.map((t) => getMarket(t).catch(() => null)));
-}
-
 // === Optimization ===
 
-export async function optimizeModel(request) {
-  const res = await fetch(`${BASE}/api/optimize/model`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(request),
-  });
-  if (!res.ok) throw new Error(await res.text());
-  return res.json();
+export function optimizeModel(payload) {
+  return post("/api/optimize/model", payload);
 }
 
-export async function optimizeStrategy(request) {
-  const res = await fetch(`${BASE}/api/optimize/strategy`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(request),
-  });
-  if (!res.ok) throw new Error(await res.text());
-  return res.json();
+export function optimizeStrategy(payload) {
+  return post("/api/optimize/strategy", payload);
 }
 
 // ===================================
@@ -265,7 +274,7 @@ const SECTOR_PEERS = {
   TSLA: ["F", "GM", "RIVN", "NIO", "LCID", "XPEV"],
   META: ["GOOGL", "AAPL", "AMZN", "SNAP", "PINS", "NFLX"],
   JPM: ["BAC", "WFC", "C", "GS", "MS", "USB"],
-  V: ["MA", "AXP", "PYPL", "SQ", "DFS", "COF"],
+  V: ["MA", "AXP", "PYPL", "XYZ", "COF", "FIS"],
   WMT: ["TGT", "COST", "AMZN", "KR", "HD", "LOW"],
 };
 
@@ -288,11 +297,11 @@ export function getSentiment({ ticker, days = 30 }) {
 // V4 Phase 4 — Meta-Labeling (P4)
 // ===================================
 
-/** GET /models?label_type=meta_label&ticker=X */
+/** GET /models?label_type=meta_label&ticker=X, with the names the signal console reads. */
 export function getMetaLabelModels(ticker) {
   const qs = ticker ? `&ticker=${encodeURIComponent(ticker)}` : "";
-  return request(`/models?label_type=meta_label${qs}`).then(
-    (body) => body.models || body || []
+  return request(`/models?label_type=meta_label${qs}`).then((body) =>
+    (body.models ?? []).map((m) => ({ ...m, model_id: m.id }))
   );
 }
 

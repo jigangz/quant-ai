@@ -1,62 +1,80 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
 import ErrorState from "../../components/ErrorState";
 import { useStrategy, useStrategyBacktest } from "../../api/queries";
 
-export default function StrategyParamsForm({ name, onResult }) {
-  const { data: strategy, isLoading } = useStrategy(name);
-  const [params, setParams] = useState({});
-  const [ticker, setTicker] = useState("AAPL");
+const FIELD = "h-9 w-full rounded-md border border-surface-border bg-surface-muted px-3 text-sm text-foreground";
+
+/** One input for a parameter of the strategy's JSON schema. */
+function Field({ name, def, value, onChange }) {
+  if (def.enum) {
+    return (
+      <select id={name} value={value} onChange={(e) => onChange(e.target.value)} className={FIELD}>
+        {def.enum.map((v) => <option key={v} value={v}>{v}</option>)}
+      </select>
+    );
+  }
+  if (def.type === "boolean") {
+    return (
+      <input id={name} type="checkbox" checked={value} onChange={(e) => onChange(e.target.checked)} className="block my-2.5 h-4 w-4" />
+    );
+  }
+  if (def.type === "string") return <Input id={name} value={value} onChange={(e) => onChange(e.target.value)} />;
+  return (
+    <Input
+      id={name}
+      type="number"
+      step={def.type === "integer" ? 1 : "any"}
+      min={def.minimum}
+      max={def.maximum}
+      value={value ?? ""}
+      onChange={(e) => onChange(e.target.value === "" ? null : Number(e.target.value))}
+    />
+  );
+}
+
+/** Mount it with `key={name}`: the changed values belong to one strategy. */
+export default function StrategyParamsForm({ name, ticker, onTicker, onResult }) {
+  const { data: strategy, isLoading, error } = useStrategy(name);
+  const [changed, setChanged] = useState({});
   const backtest = useStrategyBacktest();
 
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (strategy?.default_params) setParams(strategy.default_params);
-    else if (strategy?.parameters) {
-      const defaults = {};
-      Object.entries(strategy.parameters).forEach(([k, v]) => {
-        defaults[k] = v.default ?? v;
-      });
-      setParams(defaults);
-    }
-  }, [strategy]);
+  if (isLoading) return <div className="text-sm text-muted">Loading parameters...</div>;
+  if (error) return <ErrorState error={error} />;
 
-  const runBacktest = async () => {
-    const payload = { ticker, parameters: params };
-    const result = await backtest.mutateAsync({ name, payload });
-    onResult?.(result);
+  const properties = Object.entries(strategy?.parameters_schema?.properties ?? {});
+  const parameters = { ...Object.fromEntries(properties.map(([key, def]) => [key, def.default])), ...changed };
+  const needsSentiment = strategy?.required_columns?.includes("sentiment_score");
+
+  const run = (e) => {
+    e.preventDefault();
+    backtest.mutate({ name, payload: { ticker, parameters } }, { onSuccess: onResult });
   };
 
-  if (isLoading) return <div className="text-sm text-muted">Loading parameters...</div>;
-  if (!strategy) return null;
-
-  const paramEntries = Object.entries(strategy.parameters || {});
-
   return (
-    <div className="space-y-4">
-      <div>
-        <Label htmlFor="ticker">Ticker</Label>
-        <Input id="ticker" value={ticker} onChange={(e) => setTicker(e.target.value.toUpperCase())} />
-      </div>
-      {paramEntries.map(([key, def]) => (
-        <div key={key}>
-          <Label htmlFor={key}>{key}</Label>
-          <Input
-            id={key}
-            type="number"
-            step="any"
-            value={params[key] ?? ""}
-            onChange={(e) => setParams({ ...params, [key]: parseFloat(e.target.value) })}
-          />
-          {def.description && <p className="text-xs text-muted mt-1">{def.description}</p>}
+    <form onSubmit={run} className="space-y-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div>
+          <Label htmlFor="ticker">Ticker</Label>
+          <Input id="ticker" value={ticker} onChange={(e) => onTicker(e.target.value.toUpperCase())} />
         </div>
-      ))}
-      <Button onClick={runBacktest} disabled={backtest.isPending}>
+        {properties.map(([key, def]) => (
+          <div key={key}>
+            <Label htmlFor={key}>{def.title ?? key}</Label>
+            <Field name={key} def={def} value={parameters[key]} onChange={(v) => setChanged({ ...changed, [key]: v })} />
+            {def.description && <p className="text-xs text-muted mt-1">{def.description}</p>}
+          </div>
+        ))}
+      </div>
+      {needsSentiment && (
+        <p className="text-xs text-warn">This strategy needs a daily sentiment score, which this deployment does not collect.</p>
+      )}
+      <Button type="submit" disabled={backtest.isPending || needsSentiment}>
         {backtest.isPending ? "Running..." : "Run Backtest"}
       </Button>
       {backtest.error && <ErrorState error={backtest.error} />}
-    </div>
+    </form>
   );
 }

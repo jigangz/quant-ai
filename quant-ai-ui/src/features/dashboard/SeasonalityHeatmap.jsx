@@ -8,20 +8,10 @@ function bandColor(acc) {
 }
 
 export function SeasonalityHeatmap({ monthly = null }) {
-  if (monthly == null) {
-    return (
-      <section className="mb-4">
-        <h3 className="text-sm font-bold text-foreground">Seasonality ›</h3>
-        <p className="text-[10px] text-muted mb-2">Historical model prediction accuracy by month</p>
-        <div className="border border-surface-border rounded-md p-6 text-center text-xs text-muted">
-          Collecting data — unlocks once the first predictions resolve
-        </div>
-      </section>
-    );
-  }
+  if (monthly == null) return null;
   return (
     <section className="mb-4">
-      <h3 className="text-sm font-bold text-foreground">Seasonality ›</h3>
+      <h3 className="text-sm font-bold text-foreground">Seasonality</h3>
       <p className="text-[10px] text-muted mb-2">Historical model prediction accuracy by month</p>
       <div className="grid grid-cols-12 gap-0.5 text-[9px] text-center">
         {MONTH_LABELS.map((label, i) => {

@@ -39,7 +39,7 @@ describe("AblationPage", () => {
   it("renders matrix after successful run", async () => {
     client.postAblationRun.mockResolvedValue({
       ticker: "MSFT",
-      matrix: { direction: { "ta_basic": { auc: 0.5 }, "ta_basic + sentiment": { auc: 0.6 } } },
+      matrix: { direction: { "ta_basic": { auc: 0.5 }, "ta_basic + momentum": { auc: 0.6 } } },
       summary: { interpretation: "ok" },
       elapsed_seconds: 1.2,
     });
@@ -52,7 +52,7 @@ describe("AblationPage", () => {
   it("renders summary interpretation after run", async () => {
     client.postAblationRun.mockResolvedValue({
       ticker: "MSFT", matrix: {},
-      summary: { interpretation: "Sentiment lifts AUC by 6.8 points on direction." },
+      summary: { interpretation: "Momentum lifts AUC by 6.8 points on direction." },
       elapsed_seconds: 1.2,
     });
     render(<MemoryRouter><AblationPage /></MemoryRouter>, { wrapper: makeQueryWrapper() });

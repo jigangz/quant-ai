@@ -1,9 +1,17 @@
-export function AboutBlock({ ticker, name, industry = "Technology", modelMeta }) {
-  const companyName = name ?? ticker;
-  const sentence = modelMeta
-    ? `${companyName} is a ${industry} company. The AI model is trained on the past 2 years of daily data across 6 feature groups: technical indicators (RSI/MACD/Bollinger), momentum, volatility, volume, sentiment, and news. Currently using ${modelMeta.model_type ?? "—"} · run #${modelMeta.training_run_id ?? "—"} · git ${modelMeta.git_sha?.slice(0, 7) ?? "—"} (trained ${modelMeta.trained_on ?? "—"}, AUC ${modelMeta.metrics?.val_auc?.toFixed(2) ?? "—"}).`
-    : `${companyName} is a ${industry} company. Loading AI model details...`;
+import { headlineOf, headlineValue, tickersOf } from "@/lib/metrics";
+
+/** Where the forecast comes from, in one sentence, from the model's own record. */
+export function AboutBlock({ ticker, modelMeta: m }) {
+  if (!m) return null;
+  const score = headlineValue(m);
   return (
-    <p className="text-[10.5px] text-muted leading-relaxed mb-4">{sentence}</p>
+    <p className="text-[11px] text-muted leading-relaxed mb-4">
+      The forecast for {ticker} comes from the {m.model_type} model trained on daily data of {tickersOf(m)}
+      {m.train_samples > 0 && ` (${m.train_samples.toLocaleString("en-US")} training rows)`}, with {m.n_features} features
+      {m.feature_groups?.length > 0 && ` from ${m.feature_groups.join(", ")}`}.
+      {score != null && ` ${headlineOf(m.label_type).label} ${score.toFixed(3)}`}
+      {score != null && m.label_type === "direction" && ", where 0.5 is a coin flip"}
+      {score != null && "."}
+    </p>
   );
 }

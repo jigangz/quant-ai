@@ -12,8 +12,7 @@ function cellColor(target, value, baseline) {
   return better ? "bg-up/15" : "bg-down/10";
 }
 
-const MOCK_SENTIMENT_HINT =
-  "Sentiment features come from a mock provider in this build — deltas reflect pipeline wiring, not real news signal.";
+const METRIC_LABEL = { direction: "AUC", volatility: "QLIKE, lower is better", meta_label: "CV AUC" };
 
 export default function AblationMatrix({ matrix }) {
   if (!matrix || Object.keys(matrix).length === 0) {
@@ -33,14 +32,7 @@ export default function AblationMatrix({ matrix }) {
           <tr className="text-[10px] uppercase tracking-wide text-muted border-b border-surface-border">
             <th className="px-3 py-2 text-left">Target</th>
             {featureSetNames.map((fs) => (
-              <th key={fs} className="px-3 py-2 text-left">
-                {fs}
-                {/sentiment/i.test(fs) && (
-                  <span title={MOCK_SENTIMENT_HINT} aria-label="mock sentiment note" className="ml-1 cursor-help">
-                    ℹ️
-                  </span>
-                )}
-              </th>
+              <th key={fs} className="px-3 py-2 text-left">{fs}</th>
             ))}
           </tr>
         </thead>
@@ -50,7 +42,10 @@ export default function AblationMatrix({ matrix }) {
             const baseline = matrix[target][featureSetNames[0]]?.[primary];
             return (
               <tr key={target} className="border-b border-surface-border/50">
-                <td className="px-3 py-2 font-medium uppercase">{target}</td>
+                <td className="px-3 py-2">
+                  <div className="font-medium uppercase">{target}</div>
+                  <div className="text-[10px] text-muted">{METRIC_LABEL[target]}</div>
+                </td>
                 {featureSetNames.map((fs) => {
                   const cell = matrix[target][fs] || {};
                   if (cell.error) {

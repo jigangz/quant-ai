@@ -13,19 +13,12 @@ function timeLabel(iso) {
 
 export function NewsGrid({ items = [] }) {
   const [expanded, setExpanded] = useState(false);
-  if (!items.length) {
-    return (
-      <section className="mb-4">
-        <h3 className="text-sm font-bold text-foreground">News ›</h3>
-        <p className="text-xs text-muted mt-2">News unavailable</p>
-      </section>
-    );
-  }
+  if (!items.length) return null;
   const visible = expanded ? items : items.slice(0, 8);
   return (
     <section className="mb-4">
-      <h3 className="text-sm font-bold text-foreground mb-2">News ›</h3>
-      <div className="grid grid-cols-4 gap-2.5">
+      <h3 className="text-sm font-bold text-foreground mb-2">News</h3>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
         {visible.map((n, i) => (
           <a
             key={n.id ?? i}
@@ -34,7 +27,7 @@ export function NewsGrid({ items = [] }) {
             rel="noreferrer"
             className="text-[10px] hover:bg-surface-muted p-1 rounded"
           >
-            <div className="text-muted text-[9px] mb-1">{timeLabel(n.published_at)} · {n.source ?? "Reuters"}</div>
+            <div className="text-muted text-[9px] mb-1">{timeLabel(n.published_at)}{n.source && ` · ${n.source}`}</div>
             <div className="text-foreground line-clamp-2 leading-tight">{n.title}</div>
           </a>
         ))}

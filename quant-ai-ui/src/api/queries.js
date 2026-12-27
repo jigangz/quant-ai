@@ -20,14 +20,13 @@ const normalizeMarket = (raw) => {
   return { rows: [] };
 };
 
-export const useMarket = (ticker, opts = {}) =>
+export const useMarket = (ticker, limit = 30) =>
   useQuery({
-    queryKey: ["market", ticker],
-    queryFn: () => api.getMarket(ticker),
+    queryKey: ["market", ticker, limit],
+    queryFn: () => api.getMarket(ticker, limit),
     select: normalizeMarket,
     enabled: !!ticker,
-    staleTime: 30_000,
-    ...opts,
+    staleTime: 60_000,
   });
 
 // ===== Cross-sectional ranking (V5 Phase D) =====
@@ -113,6 +112,7 @@ export const useTrain = () => {
     mutationFn: api.train,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["runs"] });
+      qc.invalidateQueries({ queryKey: ["models"] });
     },
   });
 };
@@ -131,7 +131,7 @@ export const useRunStatus = (runId) =>
     enabled: !!runId,
     refetchInterval: (q) => {
       const status = q.state.data?.status;
-      if (status === "success" || status === "failed") return false;
+      if (status === "completed" || status === "failed") return false;
       return 2000;
     },
   });
@@ -215,10 +215,10 @@ export const usePortfolio = () =>
     refetchInterval: 5000,
   });
 
-export const useOrders = (status = "all") =>
+export const useOrders = () =>
   useQuery({
-    queryKey: ["orders", status],
-    queryFn: () => api.listOrders(status),
+    queryKey: ["orders"],
+    queryFn: () => api.listOrders(),
     refetchInterval: 5000,
   });
 

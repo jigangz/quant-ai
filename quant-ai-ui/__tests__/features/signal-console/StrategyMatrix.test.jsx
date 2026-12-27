@@ -36,13 +36,22 @@ beforeEach(() => {
 });
 
 describe("StrategyMatrix", () => {
-  it("renders a row per ticker with 4 strategy columns", async () => {
+  it("renders a row per ticker with a column per strategy", async () => {
     render(<StrategyMatrix tickers={["AAPL", "MSFT"]} onSelect={() => {}} />, { wrapper: makeQueryWrapper() });
     await waitFor(() => expect(screen.getByText("AAPL")).toBeInTheDocument());
-    ["ma_cross", "rsi_strategy", "bollinger_breakout", "sentiment_driven"].forEach((s) => {
+    ["ma_crossover", "rsi_strategy", "bollinger_breakout"].forEach((s) => {
       expect(screen.getByText(s)).toBeInTheDocument();
     });
     expect(screen.getByText("MSFT")).toBeInTheDocument();
+  });
+
+  it("falls back to the registry's AUC when the model has no cross-validation details", async () => {
+    client.getMetaLabelModels.mockResolvedValue([
+      { model_id: "m", metrics: { cv_auc_mean: 0.57 }, extras: { meta_label: { primary: { strategy_name: "ma_crossover" } } } },
+    ]);
+    render(<StrategyMatrix tickers={["AAPL"]} onSelect={() => {}} />, { wrapper: makeQueryWrapper() });
+    expect(await screen.findByText("AUC 0.57")).toBeInTheDocument();
+    expect(screen.getByText("E[R] —")).toBeInTheDocument();
   });
 
   it("shows 'Train' CTA for cells without a model", async () => {

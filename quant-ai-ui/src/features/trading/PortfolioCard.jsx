@@ -14,11 +14,9 @@ export default function PortfolioCard() {
   if (isLoading) return <LoadingOverlay label="Loading portfolio..." />;
   if (error) return <ErrorState error={error} onRetry={refetch} />;
 
-  const cash = data?.cash ?? 0;
-  const equity = data?.total_equity ?? data?.equity ?? 0;
-  const pnl = data?.day_pnl ?? 0;
-  const pnlPct = data?.day_pnl_pct ?? 0;
-  const positions = data?.positions || [];
+  // the API's percentages are already in percent, fmtPct wants a fraction
+  const { cash, total_equity: equity, total_unrealized_pnl: pnl = 0, total_unrealized_pnl_pct: pnlPct = 0 } = data ?? {};
+  const positions = data?.positions ?? [];
 
   return (
     <Card>
@@ -33,6 +31,7 @@ export default function PortfolioCard() {
           onConfirm={() => reset.mutate()}
         />
       </CardHeader>
+      {reset.error && <p className="px-6 pb-3 text-sm text-down">{reset.error.message}</p>}
       <CardContent className="space-y-3">
         <div className="grid grid-cols-2 gap-3">
           <div>
@@ -44,9 +43,9 @@ export default function PortfolioCard() {
             <p className="text-lg font-mono font-semibold">${fmtPrice(equity)}</p>
           </div>
           <div>
-            <p className="text-xs text-muted uppercase">Day P&L</p>
+            <p className="text-xs text-muted uppercase">Unrealized P&L</p>
             <p className={`text-lg font-mono font-semibold ${classForDelta(pnl)}`}>
-              {pnl >= 0 ? "+" : ""}${fmtPrice(pnl)} ({fmtPct(pnlPct)})
+              {pnl >= 0 ? "+" : "-"}${fmtPrice(Math.abs(pnl))} ({fmtPct(pnlPct / 100)})
             </p>
           </div>
           <div>
@@ -57,10 +56,10 @@ export default function PortfolioCard() {
         {positions.length > 0 && (
           <div className="border-t border-surface-border pt-3 space-y-1">
             {positions.map((p) => (
-              <div key={p.ticker} className="flex justify-between text-sm">
-                <span className="font-semibold">{p.ticker}</span>
+              <div key={p.symbol} className="flex justify-between text-sm">
+                <span className="font-semibold">{p.symbol}</span>
                 <span className="text-muted">{p.quantity} @ ${fmtPrice(p.avg_cost)}</span>
-                <span className={`font-mono ${classForDelta(p.unrealized_pnl)}`}>{fmtPct(p.unrealized_pnl_pct)}</span>
+                <span className={`font-mono ${classForDelta(p.unrealized_pnl)}`}>{fmtPct(p.unrealized_pnl_pct / 100)}</span>
               </div>
             ))}
           </div>

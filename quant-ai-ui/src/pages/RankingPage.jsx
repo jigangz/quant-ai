@@ -25,8 +25,8 @@ export default function RankingPage() {
         title="Strength Ranking"
         subtitle={
           data?.as_of
-            ? `Cross-sectional Top names as of ${data.as_of} · ${data.scored}/${data.universe_size} scored`
-            : "Cross-sectional Top-N strong stocks (xs_strong model)"
+            ? `The S&P 500 ranked against each other, close of ${data.as_of}, ${data.scored} of ${data.universe_size} stocks scored`
+            : "The S&P 500 ranked against each other"
         }
         actions={
           <div className="flex items-center gap-2">
@@ -56,11 +56,11 @@ export default function RankingPage() {
         </span>
       </div>
 
-      {error && <ErrorState message={error.message} onRetry={() => refetch()} />}
+      {error && <ErrorState error={error} onRetry={() => refetch()} />}
 
       <Card className="relative">
         {isLoading && <LoadingOverlay label="Scoring the universe…" />}
-        <CardContent className="p-0">
+        <CardContent className="p-0 overflow-x-auto">
           {!isLoading && rankings.length === 0 && !error ? (
             <EmptyState
               icon={Trophy}

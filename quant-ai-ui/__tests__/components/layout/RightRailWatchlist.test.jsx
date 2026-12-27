@@ -1,22 +1,22 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { RightRailWatchlist } from "@/components/layout/RightRailWatchlist";
 
 vi.mock("@/api/client", () => ({
-  get: vi.fn(async () => []),
-  post: vi.fn(async () => ({ analyses: [] })),
-  agentSummary: vi.fn(async () => ({ analyses: [] })),
-  getMarket: vi.fn(async () => []),
-  agentTechnical: vi.fn(async () => null),
+  getMarket: vi.fn(async (ticker) => (ticker === "AAPL" ? [{ close: 110 }, { close: 100 }] : [])), // newest first
+  agentTechnical: vi.fn(async () => ({ prediction: "down", confidence: "medium", model_horizon_days: 5 })),
 }));
 
-const renderRail = (props = {}) => {
+const renderRail = () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <RightRailWatchlist currentTicker="AAPL" {...props} />
+      <MemoryRouter>
+        <RightRailWatchlist currentTicker="AAPL" />
+      </MemoryRouter>
     </QueryClientProvider>
   );
 };
@@ -24,24 +24,23 @@ const renderRail = (props = {}) => {
 beforeEach(() => localStorage.clear());
 
 describe("RightRailWatchlist", () => {
-  it("renders Watchlist heading + INDICES + YOUR HOLDINGS sections", () => {
+  it("shows the last close and the day's change of each ticker, a dash without prices", async () => {
     renderRail();
-    expect(screen.getByText("Watchlist")).toBeInTheDocument();
-    expect(screen.getByText(/INDICES/)).toBeInTheDocument();
-    expect(screen.getByText(/YOUR HOLDINGS/i)).toBeInTheDocument();
+    const row = await screen.findByRole("link", { name: /AAPL.*110\.00.*\+10\.00%/ });
+    expect(row).toHaveAttribute("href", "/dashboard?ticker=AAPL");
+    expect(screen.getByRole("link", { name: /TSLA/ })).toHaveTextContent("TSLA——");
   });
 
-  it("includes current ticker in holdings", () => {
+  it("shows the forecast for the current ticker", async () => {
     renderRail();
-    expect(screen.getAllByText("AAPL").length).toBeGreaterThan(0);
+    expect(await screen.findByText(/Bearish · medium confidence/)).toBeInTheDocument();
   });
 
   it("persists added ticker in localStorage", async () => {
     const user = userEvent.setup();
     renderRail();
     await user.click(screen.getByRole("button", { name: /add/i }));
-    const input = screen.getByPlaceholderText(/ticker/i);
-    await user.type(input, "NVDA{enter}");
+    await user.type(screen.getByPlaceholderText(/ticker/i), "NVDA{enter}");
     expect(localStorage.getItem("quant-ai:watchlist")).toContain("NVDA");
   });
 });

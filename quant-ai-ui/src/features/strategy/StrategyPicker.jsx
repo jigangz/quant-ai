@@ -2,9 +2,9 @@ import { useStrategies } from "../../api/queries";
 import { cn } from "../../lib/utils";
 
 export default function StrategyPicker({ selected, onSelect }) {
-  const { data, isLoading } = useStrategies();
+  const { data: items = [], isLoading, error } = useStrategies();
   if (isLoading) return <div className="text-sm text-muted p-3">Loading...</div>;
-  const items = data?.strategies || data || [];
+  if (error) return <div className="text-sm text-down p-3">{error.message}</div>;
 
   return (
     <div className="space-y-1">
@@ -18,7 +18,7 @@ export default function StrategyPicker({ selected, onSelect }) {
           )}
         >
           <div className="font-medium">{s.name}</div>
-          {s.description && <div className="text-xs text-muted truncate mt-0.5">{s.description}</div>}
+          {s.description && <div className="text-xs opacity-70 truncate mt-0.5">{s.description}</div>}
         </button>
       ))}
     </div>

@@ -6,6 +6,7 @@ import ErrorState from "../../components/ErrorState";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { useModels, usePromoteModel, usePromotedModel } from "../../api/queries";
 import { fmtDate } from "../../lib/formatters";
+import { headlineOf, headlineValue, tickersOf } from "../../lib/metrics";
 import { Trophy } from "lucide-react";
 
 export default function ModelsTable() {
@@ -16,26 +17,29 @@ export default function ModelsTable() {
   if (isLoading) return <LoadingOverlay label="Loading models..." />;
   if (error) return <ErrorState error={error} onRetry={refetch} />;
 
-  const models = data?.models || data || [];
+  const models = data?.models ?? [];
   if (models.length === 0) return <EmptyState title="No models registered" description="Finish a training run to register a model." />;
 
-  const promotedId = promoted?.model_id;
+  const promotedId = promoted?.promoted_id;
 
   return (
-    <div className="overflow-hidden rounded-xl border border-surface-border bg-surface-card">
+    <div className="overflow-x-auto rounded-xl border border-surface-border bg-surface-card">
+      {promote.error && <ErrorState error={promote.error} />}
       <table className="w-full text-sm">
         <thead className="bg-surface-muted text-xs uppercase text-muted">
           <tr>
-            <th className="px-4 py-3 text-left">Model ID</th>
+            <th className="px-4 py-3 text-left">Model</th>
+            <th className="px-4 py-3 text-left">Predicts</th>
             <th className="px-4 py-3 text-left">Type</th>
+            <th className="px-4 py-3 text-left">Tickers</th>
             <th className="px-4 py-3 text-left">Trained</th>
-            <th className="px-4 py-3 text-right">Val AUC</th>
+            <th className="px-4 py-3 text-right">Score</th>
             <th className="px-4 py-3 text-right">Actions</th>
           </tr>
         </thead>
         <tbody>
           {models.map((m) => {
-            const mid = m.model_id || m.id;
+            const mid = m.id;
             const isPromoted = mid === promotedId;
             return (
               <tr key={mid} className={`border-t border-surface-border hover:bg-surface-hover ${isPromoted ? "bg-accent/5" : ""}`}>
@@ -47,17 +51,20 @@ export default function ModelsTable() {
                     </Badge>
                   )}
                 </td>
-                <td className="px-4 py-3">{m.model_type || m.type || "—"}</td>
+                <td className="px-4 py-3">{m.label_type}</td>
+                <td className="px-4 py-3">{m.model_type}</td>
+                <td className="px-4 py-3 text-muted">{tickersOf(m)}</td>
                 <td className="px-4 py-3 text-muted">{fmtDate(m.created_at)}</td>
-                <td className="px-4 py-3 text-right font-mono">
-                  {m.metrics?.val_auc != null ? m.metrics.val_auc.toFixed(4) : "—"}
+                <td className="px-4 py-3 text-right whitespace-nowrap">
+                  <span className="text-xs text-muted">{headlineOf(m.label_type).label} </span>
+                  <span className="font-mono">{headlineValue(m)?.toFixed(3) ?? "—"}</span>
                 </td>
                 <td className="px-4 py-3 text-right">
-                  {!isPromoted && (
+                  {!isPromoted && m.label_type === "direction" && (
                     <ConfirmDialog
                       trigger={<Button size="sm" variant="outline">Promote</Button>}
                       title="Promote this model?"
-                      description="The promoted model is used by default for predictions. Any current promoted model will be demoted."
+                      description="Every up-or-down forecast on the site then comes from it, instead of the model promoted now."
                       onConfirm={() => promote.mutate(mid)}
                     />
                   )}
