@@ -2,8 +2,11 @@ import { BASE, decide, fallBack, useServer } from "./server";
 import { recorded } from "./snapshot";
 
 const SLOW_MS = 8_000; // the free server has a tenth of a CPU, and the recording is at hand
-const ASLEEP =
-  "The live server is asleep right now (free tier), and this is not part of the recorded demo. It is being woken up in the background, so try again in a minute.";
+const NOT_RECORDED = {
+  asleep: "The live server is asleep right now (free tier), and this is not part of the recorded demo. It is being woken up in the background, so try again in a minute.",
+  behind: "This is not part of the recorded demo, and the prices on the live server are older than the recording.",
+  slow: "This is not part of the recorded demo. Reload the page to ask the live server.",
+};
 
 /** What a failed call says: FastAPI puts a string, an object or a list of field errors into `detail`. */
 function reasonOf(text) {
@@ -31,9 +34,10 @@ async function live(path, options) {
 async function request(path, options = {}) {
   const [method, body] = [options.method ?? "GET", options.body && JSON.parse(options.body)];
   await decide();
-  if (useServer.getState().mode === "recorded") {
+  const { mode, why } = useServer.getState();
+  if (mode === "recorded") {
     const answer = await recorded(method, path, body);
-    if (answer === undefined) throw new Error(ASLEEP);
+    if (answer === undefined) throw new Error(NOT_RECORDED[why]);
     return answer;
   }
 

@@ -9,10 +9,10 @@ const TRIES = 3;
 
 /**
  * Where the numbers on the page come from. One mode for the whole site, so live and recorded data never mix:
- * "checking" until the first answer, "live" when the API and its database answer, "recorded" when they do not
- * or when the prices in the database are older than the recording (`behind`).
+ * "checking" until the first answer, "live" when the API and its database answer, "recorded" otherwise. `why` says what
+ * is wrong then: the server is "asleep", has older prices than the recording ("behind"), or took too long ("slow").
  */
-export const useServer = create(() => ({ mode: "checking", asOf: null, behind: false }));
+export const useServer = create(() => ({ mode: "checking", asOf: null, why: "asleep" }));
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -25,7 +25,7 @@ async function ready() {
     if (!res.ok) return false;
     const { prices_until } = await res.json();
     const behind = !(prices_until >= RECORDED); // also without any prices
-    useServer.setState({ behind });
+    useServer.setState({ why: behind ? "behind" : "asleep" });
     return !behind;
   } catch {
     return false;
@@ -61,5 +61,5 @@ export function decide() {
   return decided;
 }
 
-/** The API stopped answering in the middle of a visit: the whole site uses the recording until the page is reloaded. */
-export const fallBack = () => useServer.setState({ mode: "recorded" });
+/** The API failed or took too long in the middle of a visit: the whole site uses the recording until the page is reloaded. */
+export const fallBack = () => useServer.setState({ mode: "recorded", why: "slow" });

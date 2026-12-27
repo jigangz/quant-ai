@@ -68,6 +68,7 @@ describe("while the API answers", () => {
     up = true;
     expect(await s.getMarket("AAPL")).toEqual(DAY.AAPL);
     expect(s.mode()).toBe("recorded");
+    await expect(s.getMarket("ZZZ")).rejects.toThrow(/Reload the page/);
   });
 
   it("does not wait forever, but keeps waiting for what the recording does not hold", async () => {
@@ -91,6 +92,7 @@ describe("while the API has old prices", () => {
     expect(await answer).toEqual(DAY.AAPL);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(s.mode()).toBe("recorded");
+    await expect(s.getMarket("ZZZ")).rejects.toThrow(/older than the recording/);
   });
 
   it("shows live prices of the same day or newer", async () => {
