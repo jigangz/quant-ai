@@ -276,6 +276,16 @@ class TestDistributedRateLimiter:
         is_limited, _, _ = middleware._is_rate_limited_memory("2.2.2.2")
         assert is_limited is False
 
+    @pytest.mark.parametrize("passed", [0.0, 12.3, 59.6])
+    def test_whoever_waits_as_long_as_told_gets_in(self, monkeypatch, passed):
+        middleware = self._make_middleware(requests_per_minute=1)
+        now = 1_000.0 + passed
+        monkeypatch.setattr("app.middleware.rate_limit.time.time", lambda: now)
+        middleware._requests["1.2.3.4"] = [1_000.0]
+        limited, _, wait = middleware._is_rate_limited_memory("1.2.3.4")
+        now += wait
+        assert limited and not middleware._is_rate_limited_memory("1.2.3.4")[0]
+
     def test_client_ip_extraction(self):
         middleware = self._make_middleware()
 

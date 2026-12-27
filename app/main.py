@@ -87,7 +87,16 @@ app = FastAPI(
 # Middleware (order matters: last added = first executed)
 # ===================================
 
-# CORS (outermost)
+# Rate Limiting
+app.add_middleware(
+    RateLimitMiddleware,
+    requests_per_minute=settings.RATE_LIMIT_PER_MINUTE,
+)
+
+# Request Context (sets up logging context)
+app.add_middleware(RequestContextMiddleware)
+
+# CORS (outermost, so that a browser can read a "too many requests" as well)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
@@ -95,15 +104,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Rate Limiting
-app.add_middleware(
-    RateLimitMiddleware,
-    requests_per_minute=settings.RATE_LIMIT_PER_MINUTE,
-)
-
-# Request Context (innermost - sets up logging context)
-app.add_middleware(RequestContextMiddleware)
 
 
 # ===================================

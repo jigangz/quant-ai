@@ -62,7 +62,7 @@ class Settings(BaseSettings):
     # ===== API =====
     API_PREFIX: str = "/api/v1"
     CORS_ORIGINS: str = "*"  # Comma-separated origins
-    RATE_LIMIT_PER_MINUTE: int = 60
+    RATE_LIMIT_PER_MINUTE: int = 300  # per address; one look at a stock's page takes about 25 requests
     REQUEST_TIMEOUT_SECONDS: int = 300
 
     # ===== Redis =====

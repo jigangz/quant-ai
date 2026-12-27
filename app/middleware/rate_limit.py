@@ -11,7 +11,7 @@ Features:
 - Includes rate limit headers
 """
 
-import asyncio
+import math
 import time
 from collections import defaultdict
 from typing import Callable, Optional
@@ -93,6 +93,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         # Fall back to direct connection
         return request.client.host if request.client else "unknown"
 
+    def _seconds_left(self, oldest: float, now: float) -> int:
+        """Until the oldest request leaves the window, rounded up: who waits that long gets in."""
+        return max(1, math.ceil(self.window_size - (now - oldest)))
+
     def _clean_old_requests(self, ip: str, now: float):
         """Remove requests outside the window (in-memory fallback)."""
         cutoff = now - self.window_size
@@ -115,8 +119,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
         # Calculate reset time
         if self._requests[ip]:
-            oldest = min(self._requests[ip])
-            reset_seconds = int(self.window_size - (now - oldest))
+            reset_seconds = self._seconds_left(min(self._requests[ip]), now)
         else:
             reset_seconds = self.window_size
 
@@ -158,8 +161,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         # Get oldest entry for reset calculation
         oldest_entries = await redis_client.zrange(key, 0, 0, withscores=True)
         if oldest_entries:
-            oldest_ts = oldest_entries[0][1]
-            reset_seconds = max(1, int(self.window_size - (now - oldest_ts)))
+            reset_seconds = self._seconds_left(oldest_entries[0][1], now)
         else:
             reset_seconds = self.window_size
 
@@ -171,8 +173,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(
         self, request: Request, call_next: Callable
     ) -> Response:
-        # Skip rate limiting for health checks
-        if request.url.path in ["/health", "/", "/docs", "/openapi.json"]:
+        # Skip rate limiting for health checks: the site asks /health/ready to find out whether we are awake
+        if request.url.path in ["/health", "/health/ready", "/", "/docs", "/openapi.json"]:
             return await call_next(request)
 
         # Skip in test environment

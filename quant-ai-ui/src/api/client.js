@@ -8,12 +8,13 @@ const NOT_RECORDED = {
   slow: "This is not part of the recorded demo. Reload the page to ask the live server.",
 };
 
-/** What a failed call says: FastAPI puts a string, an object or a list of field errors into `detail`. */
+/** What a failed call says: FastAPI puts a string, an object or a list of field errors into `detail`, the rate limiter
+ * a `message` next to it. */
 function reasonOf(text) {
   try {
-    const { detail } = JSON.parse(text);
+    const { detail, message } = JSON.parse(text);
     if (Array.isArray(detail)) return detail.map((d) => `${d.loc?.at(-1)}: ${d.msg}`).join("; ");
-    return detail?.message || detail?.error || String(detail);
+    return detail?.message || detail?.error || String(detail ?? message);
   } catch {
     return text;
   }
@@ -29,7 +30,8 @@ async function live(path, options) {
 
 /**
  * Ask the API; while it is asleep, answer from the recording.
- * An API that fails, or takes longer than SLOW_MS, switches the site to the recording, if the recording has the answer.
+ * An API that fails, takes longer than SLOW_MS or had too many requests switches the site to the recording, if the
+ * recording has the answer.
  */
 async function request(path, options = {}) {
   const [method, body] = [options.method ?? "GET", options.body && JSON.parse(options.body)];
@@ -48,7 +50,7 @@ async function request(path, options = {}) {
     const first = await Promise.race([answer, slow]);
     if (first !== "slow") return first;
   } catch (error) {
-    if (error.status && error.status < 500) throw error; // an answer, only not the one hoped for
+    if (error.status < 500 && error.status !== 429) throw error; // an answer, only not the one hoped for
   } finally {
     clearTimeout(timer);
   }

@@ -59,9 +59,9 @@ describe("while the API answers", () => {
     await expect(s.placeOrder({})).rejects.toThrow("API error 422: quantity: must be positive");
   });
 
-  it("falls back to the recording when it breaks, and for the whole site", async () => {
+  it.each([502, 429])("falls back to the recording when it breaks, and for the whole site (%s)", async (status) => {
     let up = true;
-    const s = await site(async (path) => (path === "/health/ready" ? READY : up ? json(["live"]) : json({}, 502)));
+    const s = await site(async (path) => (path === "/health/ready" ? READY : up ? json(["live"]) : json({}, status)));
     expect(await s.getMarket("AAPL")).toEqual(["live"]);
     up = false;
     expect(await s.getMarket("AAPL")).toEqual(DAY.AAPL);
@@ -69,6 +69,12 @@ describe("while the API answers", () => {
     expect(await s.getMarket("AAPL")).toEqual(DAY.AAPL);
     expect(s.mode()).toBe("recorded");
     await expect(s.getMarket("ZZZ")).rejects.toThrow(/Reload the page/);
+  });
+
+  it("says how long to wait when it had too many questions", async () => {
+    const refusal = { error: "Too many requests", message: "Rate limit exceeded. Try again in 12s", retry_after: 12 };
+    const s = await site(async (path) => (path === "/health/ready" ? READY : json(refusal, 429)));
+    await expect(s.train({})).rejects.toThrow("Try again in 12s");
   });
 
   it("does not wait forever, but keeps waiting for what the recording does not hold", async () => {
