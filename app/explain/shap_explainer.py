@@ -7,7 +7,6 @@ Generates SHAP explanations for model predictions.
 """
 
 import logging
-from pathlib import Path
 from typing import Any
 
 import joblib
@@ -15,69 +14,51 @@ import numpy as np
 import pandas as pd
 
 from app.db.prices_repo import get_prices
+from app.ml.features.build import FEATURE_GROUPS
 from app.ml.features.technical import add_technical_features
-from app.ml.labels.returns import add_future_return_label
-from app.ml.features.build import build_xy
 
 logger = logging.getLogger(__name__)
+
+# class names of the estimators SHAP explains exactly and fast
+_TREES = ("tree", "forest", "xgb", "lgb", "catboost")
+
+
+def _one_column_per_feature(values) -> np.ndarray:
+    """SHAP answers per class for some models (a list, or a third axis); keep the last class, "up"."""
+    values = np.asarray(values[-1] if isinstance(values, list) else values)
+    return values[:, :, -1] if values.ndim == 3 else values
 
 
 class ShapExplainer:
     """
     SHAP-based model explainer.
-    
+
     Usage:
         explainer = ShapExplainer()
         result = explainer.explain(ticker="AAPL", model_id="abc123")
     """
-    
+
     def __init__(self, model_path: str | None = None):
         """
         Initialize explainer.
-        
+
         Args:
-            model_path: Legacy path to model (optional)
+            model_path: A bare estimator or pipeline on disk (optional). Without it the model comes from the registry.
         """
         self.model_path = model_path
-        self.model_cache = {}
-    
+
     def _load_model(self, model_id: str | None = None):
-        """Load model by ID or from path."""
-        if model_id:
-            if model_id in self.model_cache:
-                return self.model_cache[model_id]
-            
-            from app.db.model_registry import get_model_registry
-            registry = get_model_registry()
-            record = registry.get_model(model_id)
-            
-            if not record or not record.artifact_path:
-                raise ValueError(f"Model not found: {model_id}")
-            
-            path = Path(record.artifact_path)
-            if not path.exists():
-                path = Path(f"{record.artifact_path}/model.joblib")
-            
-            if not path.exists():
-                raise ValueError(f"Model artifact not found: {path}")
-            
-            model = joblib.load(path)
-            self.model_cache[model_id] = model
-            return model
-        
-        elif self.model_path:
+        """The object predictions are made with, so the explanation is always about the same model."""
+        if self.model_path and not model_id:
             return joblib.load(self.model_path)
-        
-        else:
-            # Try promoted model
-            from app.services.model_cache import get_model_cache
-            cache = get_model_cache()
-            promoted_id, model = cache.get_promoted()
-            if model:
-                return model
-            
-            raise ValueError("No model specified")
-    
+
+        from app.services.predict_service import get_model
+
+        model = get_model(model_id)
+        if model is None:
+            raise ValueError(f"Model not found: {model_id}" if model_id else "No model specified")
+        return model
+
     def explain(
         self,
         ticker: str,
@@ -86,14 +67,14 @@ class ShapExplainer:
         top_k: int = 10,
     ) -> dict[str, Any]:
         """
-        Generate SHAP explanation for a ticker.
-        
+        Generate SHAP explanation for a ticker's newest day, the day a prediction is made for.
+
         Args:
             ticker: Stock ticker
             model_id: Model ID (uses promoted if not specified)
             lookback: Number of historical samples
             top_k: Number of top features to return
-            
+
         Returns:
             Dict with SHAP values, feature values, and top features
         """
@@ -102,126 +83,65 @@ class ShapExplainer:
         except ImportError:
             logger.warning("SHAP not installed")
             return {"success": False, "error": "SHAP not installed"}
-        
+
         try:
-            # Load model
+            from app.services.predict_service import feature_names_of
+
             model = self._load_model(model_id)
-            
-            # Extract components
-            if hasattr(model, "named_steps"):
-                clf = model.named_steps.get("clf")
-                imputer = model.named_steps.get("imputer")
-            else:
-                clf = model
-                imputer = None
-            
-            # Load and prepare data
+
             rows = get_prices(ticker, lookback)
             if not rows:
                 return {"success": False, "error": f"No data for {ticker}"}
-            
-            df = pd.DataFrame(rows)
-            df_feat = add_technical_features(df)
-            df_labeled = add_future_return_label(df_feat)
-            
-            X, _ = build_xy(df_labeled)
-            
-            if X.empty:
-                return {"success": False, "error": "No features available"}
-            
-            # Impute if needed
-            if imputer is not None:
-                X_imp = imputer.transform(X)
+
+            names = feature_names_of(model) or FEATURE_GROUPS["technical"]
+            X = add_technical_features(pd.DataFrame([dict(r) for r in rows])).reindex(columns=names)
+
+            # our wrappers hold a pipeline (imputer, scaler, estimator): SHAP looks at the estimator, fed what it is fed
+            pipeline = getattr(model, "model", None) or model
+            steps = getattr(pipeline, "named_steps", {})
+            clf = pipeline[-1] if steps else pipeline
+            if len(steps) > 1:
+                ready = pipeline[:-1].transform(X)
+                if ready.shape[1] != len(names):  # the imputer drops columns that were empty in training
+                    names = list(pipeline[:-1].get_feature_names_out())
             else:
-                X_imp = X.fillna(0).values
-            
-            # Get latest sample for explanation
-            X_latest = X_imp[-1:] if len(X_imp) > 0 else X_imp
-            
-            # Create SHAP explainer
-            # Use background samples for context
-            background_size = min(100, len(X_imp) - 1)
-            background = X_imp[:background_size] if background_size > 0 else X_imp
-            
-            # Choose explainer based on model type
-            model_type = type(clf).__name__.lower()
-            
-            if "linear" in model_type or "logistic" in model_type:
+                ready = X.fillna(0).values
+
+            background = ready[:min(100, len(ready) - 1)] if len(ready) > 1 else ready
+            kind = type(clf).__name__.lower()
+            if "logistic" in kind or "linear" in kind or "ridge" in kind:
                 explainer = shap.LinearExplainer(clf, background)
-            elif "tree" in model_type or "forest" in model_type or "xgb" in model_type or "lgb" in model_type:
+            elif any(t in kind for t in _TREES):
                 explainer = shap.TreeExplainer(clf)
             else:
                 # Fallback to KernelExplainer (slower)
-                explainer = shap.KernelExplainer(
-                    lambda x: clf.predict_proba(x)[:, 1],
-                    background[:50],
-                )
-            
-            # Get SHAP values
-            shap_vals = explainer.shap_values(X_latest)
-            
-            # Handle different SHAP value formats
-            if isinstance(shap_vals, list):
-                # For multi-class, take class 1 (up)
-                shap_vals = shap_vals[1] if len(shap_vals) > 1 else shap_vals[0]
-            
-            shap_vals = shap_vals.flatten()
-            
-            # Build results
-            feature_names = list(X.columns)
-            
-            # SHAP values dict
-            shap_dict = {
-                name: float(val)
-                for name, val in zip(feature_names, shap_vals)
-            }
-            
-            # Feature values dict (latest sample)
-            feature_dict = {
-                name: float(X.iloc[-1][name])
-                for name in feature_names
-                if name in X.columns
-            }
-            
-            # Top features by absolute SHAP
-            sorted_features = sorted(
-                zip(feature_names, shap_vals),
-                key=lambda x: abs(x[1]),
-                reverse=True,
-            )[:top_k]
-            
-            top_features = [
-                {
-                    "feature": name,
-                    "shap_value": float(val),
-                    "feature_value": feature_dict.get(name, 0),
-                    "direction": "bullish" if val > 0 else "bearish",
-                }
-                for name, val in sorted_features
-            ]
-            
-            # Mean absolute SHAP (for overall feature importance)
-            all_shap = explainer.shap_values(X_imp[-100:]) if len(X_imp) > 100 else explainer.shap_values(X_imp)
-            if isinstance(all_shap, list):
-                all_shap = all_shap[1] if len(all_shap) > 1 else all_shap[0]
-            
-            mean_abs_shap = np.abs(all_shap).mean(axis=0)
-            feature_importance = {
-                name: float(val)
-                for name, val in zip(feature_names, mean_abs_shap)
-            }
-            
+                explainer = shap.KernelExplainer(lambda x: clf.predict_proba(x)[:, 1], background[:50])
+
+            recent = _one_column_per_feature(explainer.shap_values(ready[-100:]))
+            newest = {name: float(v) for name, v in zip(names, recent[-1])}
+            values = {name: float(v) for name, v in X.iloc[-1].items() if name in newest and np.isfinite(v)}
+            top = sorted(newest.items(), key=lambda kv: abs(kv[1]), reverse=True)[:top_k]
+
             return {
                 "success": True,
                 "ticker": ticker,
                 "model_id": model_id,
                 "samples": len(X),
-                "shap_values": shap_dict,
-                "feature_values": feature_dict,
-                "top_features": top_features,
-                "feature_importance": feature_importance,
+                "shap_values": newest,
+                "feature_values": values,
+                "top_features": [
+                    {
+                        "feature": name,
+                        "shap_value": value,
+                        "feature_value": values.get(name, 0),
+                        "direction": "bullish" if value > 0 else "bearish",
+                    }
+                    for name, value in top
+                ],
+                # mean absolute SHAP over the last 100 days
+                "feature_importance": {name: float(v) for name, v in zip(names, np.abs(recent).mean(axis=0))},
             }
-        
+
         except Exception as e:
             logger.error(f"SHAP explanation failed: {e}", exc_info=True)
             return {"success": False, "error": str(e)}

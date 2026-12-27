@@ -20,10 +20,8 @@ V3 Enhancements:
 
 import logging
 from datetime import date
-from pathlib import Path
 from typing import Any, Literal
 
-import joblib
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
@@ -37,7 +35,8 @@ from app.db.model_registry import get_model_registry
 from app.db.prices_repo import get_prices
 from app.ml.features.technical import add_technical_features
 from app.ml.labels.returns import add_future_return_label
-from app.ml.features.build import build_xy
+from app.services.model_cache import get_model_cache
+from app.services.predict_service import align_features
 
 logger = logging.getLogger(__name__)
 
@@ -145,35 +144,17 @@ class BacktestEngine:
 
     def __init__(self):
         self.registry = get_model_registry()
-        self.model_cache: dict[str, Any] = {}
 
     def load_model(self, model_id: str):
-        """Load model from registry."""
-        if model_id in self.model_cache:
-            return self.model_cache[model_id]
-
+        """The stored model; the cache also finds it after a restart that wiped the local disk."""
         record = self.registry.get_model(model_id)
         if not record:
             raise ValueError(f"Model not found: {model_id}")
-
-        if not record.artifact_path:
-            raise ValueError(f"Model has no artifact: {model_id}")
-
-        artifact_path = Path(record.artifact_path)
-
-        # Model saved as directory (model.joblib inside) or as single file
-        if artifact_path.is_dir():
-            model_file = artifact_path / "model.joblib"
-        elif artifact_path.exists():
-            model_file = artifact_path
-        else:
-            model_file = Path(f"{record.artifact_path}.joblib")
-
-        if not model_file.exists():
-            raise ValueError(f"Model artifact not found: {model_file} (checked dir: {artifact_path})")
-
-        model = joblib.load(model_file)
-        self.model_cache[model_id] = model
+        if record.label_type != "direction":
+            raise ValueError(f"The backtest trades up/down probabilities, but this is a {record.label_type} model")
+        model = get_model_cache().get(model_id)
+        if model is None:
+            raise ValueError(f"Model artifact not found: {model_id}")
         return model
 
     def run(self, request: BacktestRequest) -> BacktestResult:
@@ -190,10 +171,11 @@ class BacktestEngine:
             if not tickers:
                 raise ValueError("No tickers specified")
 
-            # 2. Load and prepare data for each ticker
+            # 2. Load and prepare data for each ticker. Without a start date, only days the model has not seen in training.
+            start_date = request.start_date or getattr(getattr(model, "metadata", None), "test_start_date", None)
             ticker_data = {}
             for ticker in tickers:
-                data = self._prepare_data(ticker, request.start_date, request.end_date)
+                data = self._prepare_data(ticker, model, start_date, request.end_date)
                 if data is not None and len(data[0]) > 0:
                     ticker_data[ticker] = data
                 else:
@@ -215,8 +197,8 @@ class BacktestEngine:
 
             # 4. Run backtest for each ticker
             ticker_results = []
-            all_strategy_returns = []
-            all_benchmark_returns = []
+            all_strategy_returns = {}
+            all_benchmark_returns = {}
             all_predictions = []
             all_actuals = []
             all_probs = []
@@ -237,12 +219,7 @@ class BacktestEngine:
                 )
 
                 # Simulate strategy
-                strat_ret, bench_ret, n_trades = self._simulate_strategy(
-                    positions=positions,
-                    returns=returns,
-                    weight=weight,
-                    request=request,
-                )
+                strat_ret, n_trades = self._simulate_strategy(positions=positions, returns=returns, request=request)
 
                 # Store results
                 ticker_results.append(TickerResult(
@@ -255,22 +232,16 @@ class BacktestEngine:
                     win_rate=float(np.mean(strat_ret > 0)) if len(strat_ret) > 0 else None,
                 ))
 
-                all_strategy_returns.append(strat_ret)
-                all_benchmark_returns.append(bench_ret)
+                all_strategy_returns[ticker] = pd.Series(strat_ret, index=dates)
+                all_benchmark_returns[ticker] = pd.Series(returns, index=dates)
                 all_predictions.extend(y_pred)
                 all_actuals.extend(y)
                 all_probs.extend(y_prob)
                 total_trades += n_trades
 
             # 5. Aggregate portfolio returns
-            portfolio_returns = self._aggregate_returns(
-                all_strategy_returns, 
-                list(weights.values())
-            )
-            benchmark_returns = self._aggregate_returns(
-                all_benchmark_returns,
-                list(weights.values())
-            )
+            portfolio_returns = self._aggregate_returns(all_strategy_returns, weights)
+            benchmark_returns = self._aggregate_returns(all_benchmark_returns, weights)
 
             # 6. Calculate metrics
             y_pred = np.array(all_predictions)
@@ -281,15 +252,12 @@ class BacktestEngine:
                 y_true, y_pred, y_prob
             )
 
-            strategy_metrics = calculate_strategy_metrics(
-                pd.Series(portfolio_returns),
-                pd.Series(benchmark_returns),
-            )
+            strategy_metrics = calculate_strategy_metrics(portfolio_returns, benchmark_returns)
             strategy_metrics["n_trades"] = total_trades
 
             # 7. Generate curves
-            equity_curve = list((1 + pd.Series(portfolio_returns)).cumprod())
-            benchmark_curve = list((1 + pd.Series(benchmark_returns)).cumprod())
+            equity_curve = list((1 + portfolio_returns).cumprod())
+            benchmark_curve = list((1 + benchmark_returns).cumprod())
             
             # Drawdown curve
             cumulative = pd.Series(equity_curve)
@@ -298,8 +266,7 @@ class BacktestEngine:
             max_drawdown = float(min(drawdown_curve)) if drawdown_curve else 0.0
 
             # 8. Generate report
-            start_str = str(request.start_date) if request.start_date else "N/A"
-            end_str = str(request.end_date) if request.end_date else "N/A"
+            start_str, end_str = (str(d.date()) for d in (portfolio_returns.index[0], portfolio_returns.index[-1]))
 
             config = {
                 "model_id": request.model_id,
@@ -351,63 +318,38 @@ class BacktestEngine:
     def _prepare_data(
         self,
         ticker: str,
-        start_date: date | None,
-        end_date: date | None,
-    ) -> tuple[pd.DataFrame, np.ndarray, np.ndarray, list, np.ndarray] | None:
+        model: Any,
+        start_date: date | str | None,
+        end_date: date | str | None,
+    ) -> tuple[pd.DataFrame, np.ndarray, np.ndarray, pd.Series, np.ndarray] | None:
         """
         Prepare data for backtesting.
 
         Returns:
-            Tuple of (X, y, returns, dates, volatility) or None
+            Tuple of (X, y, returns, dates, volatility), one row per day, oldest first, or None
         """
-        # Load price data
         rows = get_prices(ticker, limit=2000)
         if not rows:
             return None
 
-        df = pd.DataFrame(rows)
+        # The table answers newest first; add_technical_features sorts by date, so everything below shares one order.
+        df = add_technical_features(pd.DataFrame(rows))
+        df["date"] = pd.to_datetime(df["date"])
+        df["day_return"] = df["close"].pct_change().fillna(0.0)
+        df["day_volatility"] = df["day_return"].rolling(20).std().fillna(0.02)
+        df = add_future_return_label(df)
 
-        # Filter by date
-        if "date" in df.columns:
-            df["date"] = pd.to_datetime(df["date"])
-            if start_date:
-                df = df[df["date"] >= pd.to_datetime(start_date)]
-            if end_date:
-                df = df[df["date"] <= pd.to_datetime(end_date)]
-
+        # Cut the period only now, so that its first days have their moving averages
+        if start_date:
+            df = df[df["date"] >= pd.to_datetime(start_date)]
+        if end_date:
+            df = df[df["date"] <= pd.to_datetime(end_date)]
+        X = align_features(model, df)
+        known = X.notna().all(axis=1)
+        X, df = X[known], df[known]
         if len(df) < 50:
             return None
-
-        # Feature engineering
-        df_feat = add_technical_features(df)
-        df_labeled = add_future_return_label(df_feat)
-
-        # Build X, y
-        X, y = build_xy(df_labeled)
-
-        if X.empty or len(y) == 0:
-            return None
-
-        # Get actual returns
-        df_aligned = df.iloc[-len(X):]
-        if "close" in df.columns:
-            returns = df_aligned["close"].pct_change().fillna(0).values
-        else:
-            returns = np.zeros(len(X))
-
-        # Calculate rolling volatility (for position sizing)
-        if "close" in df.columns:
-            volatility = df_aligned["close"].pct_change().rolling(20).std().fillna(0.02).values
-        else:
-            volatility = np.full(len(X), 0.02)
-
-        # Get dates
-        if "date" in df.columns:
-            dates = df["date"].iloc[-len(X):].tolist()
-        else:
-            dates = list(range(len(X)))
-
-        return X, y.values, returns, dates, volatility
+        return X, df["label"].to_numpy(), df["day_return"].to_numpy(), df["date"], df["day_volatility"].to_numpy()
 
     def _calculate_weights(
         self,
@@ -479,61 +421,25 @@ class BacktestEngine:
         self,
         positions: np.ndarray,
         returns: np.ndarray,
-        weight: float,
         request: BacktestRequest,
-    ) -> tuple[np.ndarray, np.ndarray, int]:
+    ) -> tuple[np.ndarray, int]:
         """
-        Simulate trading strategy with costs and slippage.
+        Daily returns of holding yesterday's position today, after costs and slippage on every change.
 
         Returns:
-            Tuple of (strategy_returns, benchmark_returns, n_trades)
+            Tuple of (strategy_returns, n_trades)
         """
-        n = len(positions)
-        strategy_returns = np.zeros(n)
-        benchmark_returns = returns.copy() * weight
+        cost = request.transaction_cost_bps / 10000 if request.enable_costs else 0
+        cost += request.slippage_bps / 10000 if request.enable_slippage else 0
+        held = np.concatenate([[0.0], positions[:-1]])
+        change = np.abs(positions - held)
+        traded = change > 0.01  # Threshold to count as trade
+        return held * returns - np.where(traded, change * cost, 0.0), int(traded.sum())
 
-        # Costs
-        transaction_cost = request.transaction_cost_bps / 10000 if request.enable_costs else 0
-        slippage = request.slippage_bps / 10000 if request.enable_slippage else 0
-        total_cost = transaction_cost + slippage
-
-        prev_position = 0.0
-        n_trades = 0
-
-        for i in range(n):
-            current_position = positions[i] * weight
-
-            # Calculate return from position
-            if i > 0:
-                strategy_returns[i] = prev_position * returns[i]
-
-            # Apply costs on position change
-            position_change = abs(current_position - prev_position)
-            if position_change > 0.01:  # Threshold to count as trade
-                strategy_returns[i] -= position_change * total_cost
-                n_trades += 1
-
-            prev_position = current_position
-
-        return strategy_returns, benchmark_returns, n_trades
-
-    def _aggregate_returns(
-        self,
-        returns_list: list[np.ndarray],
-        weights: list[float],
-    ) -> np.ndarray:
-        """Aggregate returns from multiple tickers."""
-        if not returns_list:
-            return np.array([])
-        
-        # Align lengths (use shortest)
-        min_len = min(len(r) for r in returns_list)
-        
-        portfolio_returns = np.zeros(min_len)
-        for returns, weight in zip(returns_list, weights):
-            portfolio_returns += returns[:min_len] * weight
-        
-        return portfolio_returns
+    def _aggregate_returns(self, returns: dict[str, pd.Series], weights: dict[str, float]) -> pd.Series:
+        """The portfolio's daily return: each ticker's own return times its weight, matched by date."""
+        frame = pd.DataFrame(returns).sort_index().fillna(0.0)
+        return frame.mul(pd.Series(weights)).sum(axis=1)
 
     def _quick_sharpe(self, returns: np.ndarray) -> float | None:
         """Quick Sharpe ratio calculation."""

@@ -14,7 +14,7 @@ import asyncio
 import json
 import random
 from datetime import datetime
-from typing import Dict, List, Optional, Set
+from typing import Callable, Dict, List, Optional, Set
 
 from fastapi import WebSocket
 
@@ -29,10 +29,10 @@ PRICE_CHANNEL = "ws:prices"
 
 class PriceGenerator:
     """
-    Mock price generator for demo mode.
+    Simulated ticks for demo mode: a random walk that is pulled back to a base price.
 
-    Generates realistic-looking price movements based on random walk
-    with mean reversion tendencies.
+    With `start_price` (the live stream: the last daily close) the base is a real price, and a symbol without one gets no
+    ticks. Without it, made-up base prices are used (tests, the Kafka demo producer).
     """
 
     # Base prices for common symbols
@@ -49,20 +49,21 @@ class PriceGenerator:
         "IWM": 200.00,
     }
 
-    def __init__(self):
-        self._prices: Dict[str, float] = dict(self.BASE_PRICES)
-        self._prev_prices: Dict[str, float] = dict(self.BASE_PRICES)
+    def __init__(self, start_price: Optional[Callable[[str], Optional[float]]] = None):
+        self._start_price = start_price
+        self._base: Dict[str, Optional[float]] = {} if start_price else dict(self.BASE_PRICES)
+        self._prices: Dict[str, float] = {s: p for s, p in self._base.items() if p}
         self._volumes: Dict[str, int] = {}
 
-    def get_price(self, symbol: str) -> float:
-        """Get current price for a symbol."""
+    def get_price(self, symbol: str) -> Optional[float]:
+        """Current price of a symbol; None when its base price is unknown."""
         symbol = symbol.upper()
-        if symbol not in self._prices:
-            # Generate initial price for unknown symbol
-            base = 50 + (hash(symbol) % 450)
-            self._prices[symbol] = float(base)
-            self._prev_prices[symbol] = float(base)
-        return self._prices[symbol]
+        if symbol not in self._base:
+            base = self._start_price(symbol) if self._start_price else float(50 + (hash(symbol) % 450))
+            self._base[symbol] = base
+            if base:
+                self._prices[symbol] = base
+        return self._prices.get(symbol)
 
     def tick(self, symbols: Optional[List[str]] = None) -> Dict[str, PriceUpdate]:
         """
@@ -82,19 +83,17 @@ class PriceGenerator:
         for symbol in symbols:
             symbol = symbol.upper()
 
-            # Ensure symbol exists
-            if symbol not in self._prices:
-                self.get_price(symbol)
-
-            prev_price = self._prices[symbol]
+            prev_price = self.get_price(symbol)
+            if prev_price is None:
+                continue
 
             # Random walk with mean reversion
             # Volatility ~0.1-0.3% per tick
             volatility = 0.001 + random.random() * 0.002
             change_pct = random.gauss(0, volatility)
 
-            # Mean reversion toward base price (if known)
-            base = self.BASE_PRICES.get(symbol, prev_price)
+            # Mean reversion toward the base price
+            base = self._base[symbol]
             reversion = (base - prev_price) / base * 0.05
             change_pct += reversion
 
@@ -112,7 +111,6 @@ class PriceGenerator:
             volume = int(base_volume * (0.8 + random.random() * 0.4))
 
             # Store new price
-            self._prev_prices[symbol] = prev_price
             self._prices[symbol] = new_price
             self._volumes[symbol] = self._volumes.get(symbol, 0) + volume
 
@@ -380,8 +378,8 @@ class PriceStreamer:
                 symbols = list(self._manager.get_all_symbols())
 
                 if symbols:
-                    # Generate price updates
-                    updates = self._generator.tick(symbols)
+                    # Generate price updates (in a thread: a new symbol looks up its last close in the database)
+                    updates = await asyncio.to_thread(self._generator.tick, symbols)
 
                     # Try to publish to Redis Pub/Sub
                     published = await self._publish_to_redis(updates)
@@ -417,5 +415,7 @@ def get_price_streamer() -> PriceStreamer:
     """Get the global price streamer."""
     global _price_streamer
     if _price_streamer is None:
-        _price_streamer = PriceStreamer(get_connection_manager())
+        from app.trading.engine import LastClosePriceProvider
+
+        _price_streamer = PriceStreamer(get_connection_manager(), PriceGenerator(LastClosePriceProvider().get_price))
     return _price_streamer

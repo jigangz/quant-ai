@@ -15,7 +15,7 @@ def client(monkeypatch):
             "ticker": ticker,
             "matrix": {t: {fs["name"]: {"model_id": f"{t}_x", "auc": 0.6}
                             for fs in feature_sets} for t in targets},
-            "summary": {"sentiment_helps_most": "direction",
+            "summary": {"helps_most": "direction",
                         "interpretation": "ok"},
             "feature_sets_used": feature_sets,
             "model_type": model_type,
@@ -33,7 +33,7 @@ def test_200_happy_path(client):
         "targets": ["direction", "volatility", "meta_label"],
         "feature_sets": [
             {"name": "ta_basic", "groups": ["ta_basic"]},
-            {"name": "ta_basic + sentiment", "groups": ["ta_basic", "sentiment"]},
+            {"name": "ta_basic + momentum", "groups": ["ta_basic", "momentum"]},
         ],
         "horizon_days": 5,
         "model_type": "xgboost",
@@ -84,7 +84,7 @@ def test_response_includes_summary(client):
         "targets": ["direction"],
         "feature_sets": [
             {"name": "a", "groups": ["ta_basic"]},
-            {"name": "b", "groups": ["ta_basic", "sentiment"]},
+            {"name": "b", "groups": ["ta_basic", "momentum"]},
         ],
         "horizon_days": 5,
         "model_type": "xgboost",

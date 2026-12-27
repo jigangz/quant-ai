@@ -49,47 +49,28 @@ class PrimarySignalSpec(BaseModel):
 
 # ---- Rule strategy dispatch ----
 
-_STRATEGY_REGISTRY: dict[str, Any] = {}
+# Older meta-models were stored with this name for the strategy.
+_ALIASES = {"ma_cross": "ma_crossover"}
 
 
-def _get_strategy_registry() -> dict[str, Any]:
-    """Lazy-load the 4 rule strategies (import here to avoid top-level cycles)."""
-    global _STRATEGY_REGISTRY
-    if _STRATEGY_REGISTRY:
-        return _STRATEGY_REGISTRY
-    try:
-        from app.strategies.templates.ma_cross import MACrossStrategy
-        _STRATEGY_REGISTRY["ma_cross"] = MACrossStrategy
-    except ImportError:
-        pass
-    try:
-        from app.strategies.templates.rsi_strategy import RSIStrategy
-        _STRATEGY_REGISTRY["rsi_strategy"] = RSIStrategy
-    except ImportError:
-        pass
-    try:
-        from app.strategies.templates.bollinger_breakout import BollingerBreakoutStrategy
-        _STRATEGY_REGISTRY["bollinger_breakout"] = BollingerBreakoutStrategy
-    except ImportError:
-        pass
-    try:
-        from app.strategies.templates.sentiment_driven import SentimentDrivenStrategy
-        _STRATEGY_REGISTRY["sentiment_driven"] = SentimentDrivenStrategy
-    except ImportError:
-        pass
-    return _STRATEGY_REGISTRY
+def canonical_strategy(name: str | None) -> str | None:
+    """The name the strategy registry (GET /api/strategies) uses."""
+    return _ALIASES.get(name, name)
 
 
 # ---- Model loader (wrapped for monkeypatchability) ----
 
 def _load_model_for_inference(model_id: str) -> tuple[Any, dict]:
     """Load a registered model + its metadata. Wrapped so tests can monkeypatch."""
+    from app.db.model_registry import get_model_registry
     from app.services.model_cache import get_model_cache
-    cache = get_model_cache()
-    model_info = cache.load(model_id)
-    if model_info is None:
+
+    record = get_model_registry().get_model(model_id)
+    model = get_model_cache().get(model_id) if record else None
+    if model is None:
         raise ValueError(f"model {model_id!r} not found in registry")
-    return model_info.model, model_info.metadata
+    task = "regression" if record.label_type == "volatility" else "classification"
+    return model, {"label_type": record.label_type, "task": task}
 
 
 # ---- Public API ----
@@ -108,18 +89,12 @@ def generate_primary_signals(
         (signals, strengths) both pd.Series with len == len(ohlc).
     """
     if spec.source == "strategy":
-        registry = _get_strategy_registry()
-        if spec.strategy_name not in registry:
-            raise ValueError(
-                f"unknown strategy {spec.strategy_name!r}. "
-                f"Known: {sorted(registry)}"
-            )
-        StrategyCls = registry[spec.strategy_name]
-        strategy = (
-            StrategyCls(**spec.strategy_params) if spec.strategy_params
-            else StrategyCls()
-        )
-        signals = strategy.generate_signals(ohlc)
+        from app.strategies import get_registry
+
+        registry, name = get_registry(), canonical_strategy(spec.strategy_name)
+        if name not in registry.list_strategies():
+            raise ValueError(f"unknown strategy {spec.strategy_name!r}. Known: {sorted(registry.list_strategies())}")
+        signals = registry.create_instance(name, spec.strategy_params).generate_signals(ohlc)
         signals = signals.reindex(ohlc.index).fillna(0).astype(int)
         strengths = pd.Series(1.0, index=ohlc.index)
         return signals, strengths
@@ -134,7 +109,9 @@ def generate_primary_signals(
             f"(task={task}, label_type={label_type}). "
             "Meta-labeling requires a direction primary."
         )
-    features = _build_features_for_model(ohlc, metadata)
+    from app.services.predict_service import align_features
+
+    features = align_features(model, _build_features_for_model(ohlc, metadata))
     probas = model.predict_proba(features)
     if probas.ndim != 2 or probas.shape[1] < 2:
         raise ValueError("primary model predict_proba must return 2-D array with ≥2 classes")

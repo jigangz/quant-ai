@@ -108,7 +108,7 @@ class TickerAnalysis(BaseModel):
     prediction: Literal["up", "down"]
     probability: float
     signal: Literal["bullish", "bearish", "neutral"]
-    top_driver: str
+    top_driver: str | None = None
 
 
 class PortfolioSummaryResponse(BaseModel):
@@ -303,7 +303,6 @@ def portfolio_summary(request: PortfolioSummaryRequest):
                     prediction=pred,
                     probability=round(prob_up, 4),
                     signal=signal,
-                    top_driver="momentum",  # Simplified
                 ))
         
         # Overall signal
@@ -459,13 +458,21 @@ def _get_feature_description(name: str, value: float, direction: str) -> str:
             return "MACD positive, bullish momentum"
         return "MACD negative, bearish momentum"
     
+    elif name_lower.startswith("returns_"):
+        return f"{value:+.1%} over the last {name_lower[8:-1]} trading days"
+    
+    elif name_lower.startswith("price_vs_ma"):
+        return f"{abs(value):.1%} {'above' if value > 0 else 'below'} the {name_lower[11:]}-day average"
+    
+    elif name_lower.startswith(("rv_", "range_vol_")):
+        source = "daily ranges" if name_lower.startswith("range") else "daily returns"
+        return f"Volatility of {value:.0%} a year, from the {source} of the last {name_lower.rsplit('_', 1)[1]} days"
+    
     elif "sma" in name_lower or "ema" in name_lower:
         return f"Moving average signal: {direction}"
     
     elif "volatility" in name_lower or "atr" in name_lower:
-        if value > 0.03:
-            return "High volatility environment"
-        return "Low volatility environment"
+        return f"Moves about ${value:.2f}: {direction} signal"
     
     elif "volume" in name_lower:
         return "Volume indicator signal"
@@ -473,51 +480,41 @@ def _get_feature_description(name: str, value: float, direction: str) -> str:
     elif "bb" in name_lower or "bollinger" in name_lower:
         return "Bollinger band signal"
     
-    return f"{name}: {direction} signal"
+    return f"{name} at {value:.4g}"
 
 
 def _build_technical_signals(features: dict) -> list[TechnicalSignal]:
-    """Build technical signals from feature values."""
+    """What RSI, MACD and the moving averages say, from the features the model was given."""
     signals = []
-    
-    # RSI
-    for key, val in features.items():
-        if "rsi" in key.lower():
-            if val > 70:
-                signals.append(TechnicalSignal(
-                    indicator="RSI",
-                    signal="bearish",
-                    strength="strong",
-                    description=f"RSI at {val:.1f} indicates overbought conditions",
-                ))
-            elif val < 30:
-                signals.append(TechnicalSignal(
-                    indicator="RSI",
-                    signal="bullish",
-                    strength="strong",
-                    description=f"RSI at {val:.1f} indicates oversold conditions",
-                ))
-            break
-    
-    # MACD
-    for key, val in features.items():
-        if "macd" in key.lower() and "signal" not in key.lower():
-            if val > 0:
-                signals.append(TechnicalSignal(
-                    indicator="MACD",
-                    signal="bullish",
-                    strength="moderate",
-                    description="MACD above zero line",
-                ))
-            else:
-                signals.append(TechnicalSignal(
-                    indicator="MACD",
-                    signal="bearish",
-                    strength="moderate",
-                    description="MACD below zero line",
-                ))
-            break
-    
+
+    rsi = next((v for k, v in features.items() if "rsi" in k.lower()), None)
+    if rsi is not None:
+        if rsi > 70:
+            signal, strength, meaning = "bearish", "strong", "indicates overbought conditions"
+        elif rsi < 30:
+            signal, strength, meaning = "bullish", "strong", "indicates oversold conditions"
+        else:
+            signal, strength, meaning = "neutral", "weak", "is neither overbought nor oversold"
+        signals.append(TechnicalSignal(indicator="RSI", signal=signal, strength=strength,
+                                       description=f"RSI at {rsi:.1f} {meaning}"))
+
+    macd = features.get("macd")
+    if macd is None and {"ema_12", "ema_26"} <= features.keys():
+        macd = features["ema_12"] - features["ema_26"]
+    if macd is not None:
+        above = macd > 0
+        signals.append(TechnicalSignal(indicator="MACD", signal="bullish" if above else "bearish", strength="moderate",
+                                       description=f"MACD {'above' if above else 'below'} zero line"))
+
+    if {"ma_5", "ma_20"} <= features.keys():
+        above = features["ma_5"] > features["ma_20"]
+        signals.append(TechnicalSignal(indicator="MA_CROSS", signal="bullish" if above else "bearish", strength="moderate",
+                                       description=f"5-day average {'above' if above else 'below'} the 20-day average"))
+    for days in (20, 50):
+        gap = features.get(f"price_vs_ma{days}")
+        if gap is not None:
+            signals.append(TechnicalSignal(indicator=f"MA_{days}", signal="bullish" if gap > 0 else "bearish", strength="moderate",
+                                           description=f"Price {abs(gap):.1%} {'above' if gap > 0 else 'below'} its {days}-day average"))
     return signals
 
 
@@ -537,7 +534,7 @@ def _generate_summary(
     
     if top_features:
         top = top_features[0]
-        summary += f"Primary driver: {top.name} ({top.direction}). "
+        summary += f"The biggest push is {top.direction}: {top.description}. "
     
     if signals:
         signal_strs = [f"{s.indicator} ({s.signal})" for s in signals[:2]]
@@ -566,6 +563,6 @@ def _generate_portfolio_summary(
     sorted_analyses = sorted(analyses, key=lambda x: abs(x.probability - 0.5), reverse=True)
     if sorted_analyses:
         top = sorted_analyses[0]
-        summary += f"Strongest signal: {top.ticker} ({top.signal}, {top.probability:.1%})."
+        summary += f"Strongest signal: {top.ticker} ({top.signal}, P(up) {top.probability:.1%})."
     
     return summary

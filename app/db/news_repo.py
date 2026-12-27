@@ -91,9 +91,11 @@ def upsert_news(rows: List[Dict]) -> None:
         )
         ON CONFLICT (ticker, date, url) DO NOTHING;
     """)
+    columns = ("ticker", "date", "headline", "summary", "url", "source", "category", "sentiment_score",
+               "bullish_reason", "bearish_reason", "relevance_score")
 
-    with engine.begin() as conn:
-        conn.execute(sql, rows)
+    with engine.begin() as conn:  # a provider need not know every column
+        conn.execute(sql, [{c: r.get(c) for c in columns} for r in rows])
 
 
 def get_news(

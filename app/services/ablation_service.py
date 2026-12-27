@@ -14,13 +14,13 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-KNOWN_FEATURE_GROUPS = {"ta_basic", "ta_advanced", "momentum", "volatility", "volume",
-                         "price_position", "technical", "sentiment"}
-
 
 def _validate_feature_groups(groups: list[str]) -> None:
+    """A group the feature registry does not know would add no column, and the comparison would show a false 0.000."""
+    from app.ml.features.registry import feature_registry
+
     for g in groups:
-        if g not in KNOWN_FEATURE_GROUPS:
+        if g not in feature_registry.list_groups():
             raise ValueError(f"unknown_feature_set:{g}")
 
 
@@ -148,9 +148,6 @@ def run_ablation(
             cell[f"delta_{primary_metric}"] = cell[primary_metric] - baseline_val
 
     summary = _build_summary(matrix, targets, feature_sets)
-    note = _sentiment_note(feature_sets)
-    if note:
-        summary["sentiment_note"] = note
 
     return {
         "ticker": ticker,
@@ -163,44 +160,21 @@ def run_ablation(
     }
 
 
-def _sentiment_note(feature_sets) -> str | None:
-    """Honest labeling: when sentiment features are in play but the provider is
-    the mock, say so — the delta measures pipeline wiring, not real news signal."""
-    if not any("sentiment" in fs.get("groups", []) for fs in feature_sets):
-        return None
-    try:
-        from app.providers import get_sentiment_provider
-        from app.providers.sentiment.mock import MockSentimentProvider
-        if isinstance(get_sentiment_provider(), MockSentimentProvider):
-            return (
-                "sentiment features come from a mock provider in this build — "
-                "deltas reflect pipeline wiring, not real news signal"
-            )
-    except Exception:  # provider wiring must never break an ablation run
-        return None
-    return None
-
-
 def _build_summary(matrix, targets, feature_sets) -> dict[str, Any]:
+    """Which target gains most from the second feature set, in words."""
     if len(feature_sets) < 2:
-        return {"sentiment_helps_most": None, "interpretation": "Need ≥2 feature sets to compare."}
-    fs1 = feature_sets[1]["name"]
-    lifts = {}
+        return {"helps_most": None, "interpretation": "Need ≥2 feature sets to compare."}
+    base, more = feature_sets[0]["name"], feature_sets[1]["name"]
+    gains = {}
     for target in targets:
         primary = _PRIMARY_METRIC[target]
-        cell = matrix[target].get(fs1, {})
-        delta_key = f"delta_{primary}"
-        if delta_key in cell:
-            # For QLIKE, lower is better → flip sign for "lift"
-            sign = -1 if primary == "qlike" else 1
-            lifts[target] = sign * cell[delta_key]
-    if not lifts:
-        return {"sentiment_helps_most": None, "interpretation": "No deltas computed."}
-    best_target = max(lifts, key=lifts.get)
-    return {
-        "sentiment_helps_most": best_target,
-        "interpretation": (
-            f"Sentiment lifts {best_target}'s primary metric most "
-            f"(deltas: {', '.join(f'{t}={v:+.3f}' for t, v in lifts.items())})."
-        ),
-    }
+        delta = matrix[target].get(more, {}).get(f"delta_{primary}")
+        if delta is not None:
+            gains[target] = -delta if primary == "qlike" else delta  # QLIKE is a loss: lower is better
+    if not gains:
+        return {"helps_most": None, "interpretation": "No deltas computed."}
+    best = max(gains, key=gains.get)
+    listed = ", ".join(f"{t} {v:+.3f}" for t, v in gains.items())
+    said = f"'{more}' helps {best} most" if gains[best] > 0 else f"'{more}' helps no target"
+    return {"helps_most": best if gains[best] > 0 else None,
+            "interpretation": f"{said}, compared with '{base}' (gain in each target's own metric: {listed})."}

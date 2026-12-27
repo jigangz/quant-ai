@@ -63,10 +63,15 @@ def _fetch_ohlc(ticker: str, lookback_days: int) -> pd.DataFrame:
 
 
 def _apply_ta_features(ohlc: pd.DataFrame, feature_group: str | list[str]) -> pd.DataFrame:
+    """Prices with the technical indicators: all of them, or only the ones of the groups in a list (ablation)."""
+    from app.ml.features.registry import feature_registry
     from app.ml.features.technical import add_technical_features
-    df = ohlc.copy()
-    df = add_technical_features(df)
-    return df
+
+    df = add_technical_features(ohlc.copy())
+    if isinstance(feature_group, str):
+        return df
+    wanted = {*ohlc.columns, *feature_registry.get_feature_names(feature_group)}
+    return df[[c for c in df.columns if c in wanted]]
 
 
 def _compute_vol_series(
@@ -129,12 +134,12 @@ def _register_meta_model(
     *, ticker: str, primary: PrimarySignalSpec, barrier_cfg: dict,
     cv_cfg: dict, event_count: int, class_balance: dict,
     cv_metrics: dict, feature_cols: list[str], model: Any,
-    p1_vol_model_id: Optional[str],
+    p1_vol_model_id: Optional[str], model_type: str = "xgboost",
 ) -> str:
     """Save model to disk + insert ModelRecord. Returns model_id."""
     from pathlib import Path
     from app.core.settings import settings
-    from app.db.model_registry import ModelRecord, get_model_registry
+    from app.db.model_registry import ModelRecord, get_model_registry, persist_artifact
 
     model_id = f"meta_{ticker.lower()}_{uuid.uuid4().hex[:8]}"
 
@@ -154,7 +159,7 @@ def _register_meta_model(
     record = ModelRecord(
         id=model_id,
         name=f"meta_label_{ticker.lower()}",
-        model_type="xgboost",
+        model_type=model_type,
         tickers=[ticker],
         feature_groups=["ta_basic"],
         feature_names=feature_cols,
@@ -173,7 +178,7 @@ def _register_meta_model(
             "meta_label": {
                 "primary": primary.model_dump() if hasattr(primary, "model_dump") else dict(primary),
                 "barrier": barrier_cfg,
-                "cv": cv_cfg,
+                "cv": {**cv_cfg, "metrics": cv_metrics},
                 "event_count": event_count,
                 "class_balance": class_balance,
                 "feature_set": feature_cols,
@@ -186,6 +191,7 @@ def _register_meta_model(
     try:
         registry = get_model_registry()
         registry.insert_model(record)
+        persist_artifact(registry, model_id, model_path)
     except Exception:
         pass  # Registry unavailable (e.g. in tests) — model still saved to disk
 
@@ -218,9 +224,9 @@ def train_meta_label_model(req: MetaLabelTrainRequest) -> dict[str, Any]:
     vol_series, vol_warnings = _compute_vol_series(ohlc_ta, req.vol_source, req.ticker)
     warnings_list.extend(vol_warnings)
 
-    # 5. Triple-barrier events
+    # 5. Triple-barrier events. The barriers are multiples of a day's move, and vol_series is annualized.
     events_df = triple_barrier_events(
-        ohlc_ta, signals, vol_series,
+        ohlc_ta, signals, vol_series / np.sqrt(252),
         tp_k=req.tp_k, sl_k=req.sl_k, timeout_days=req.timeout_days,
         signal_strengths=strengths,
     )
@@ -315,6 +321,7 @@ def train_meta_label_model(req: MetaLabelTrainRequest) -> dict[str, Any]:
         feature_cols=feature_cols,
         model=final_model,
         p1_vol_model_id=None,
+        model_type=req.model_type,
     )
 
     return {

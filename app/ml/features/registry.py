@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
+from app.ml.features.technical import REALIZED_VOL, add_realized_volatility
+
 logger = logging.getLogger(__name__)
 
 
@@ -353,6 +355,15 @@ def register_default_groups():
             feature_names=["price_vs_ma20", "price_vs_ma50"],
             compute_fn=compute_price_position,
             dependencies=["ta_basic"],
+        )
+    )
+
+    feature_registry.register(
+        FeatureGroup(
+            name="realized_vol",
+            description="Annualized volatility of returns over a week, a month and a quarter (HAR inputs)",
+            feature_names=REALIZED_VOL,
+            compute_fn=add_realized_volatility,
         )
     )
 

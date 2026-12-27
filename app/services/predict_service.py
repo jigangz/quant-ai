@@ -66,6 +66,19 @@ def _get_legacy_default_model():
     return None
 
 
+def feature_names_of(model) -> list[str]:
+    """The columns a model was fit on, in order; empty when the artifact does not say."""
+    names = getattr(model, "feature_names", None) or getattr(getattr(model, "metadata", None), "feature_names", None)
+    return list(names or [])
+
+
+def align_features(model, X: pd.DataFrame) -> pd.DataFrame:
+    """Keep the columns the model was fit on. The feature builder emits every technical indicator, but a model is fit
+    on a subset and refuses columns it has not seen."""
+    names = feature_names_of(model)
+    return X.reindex(columns=names, fill_value=0.0) if names else X
+
+
 class PredictionService:
     """
     Service for making predictions.
@@ -121,14 +134,7 @@ class PredictionService:
                     "ticker": ticker,
                 }
 
-            # Align to the model's training feature set. _build_features emits
-            # the full technical-indicator set, but the model was fit on its
-            # feature_groups subset and errors on columns unseen at fit time.
-            expected = getattr(model, "feature_names", None)
-            if not expected and getattr(model, "metadata", None):
-                expected = getattr(model.metadata, "feature_names", None)
-            if expected:
-                X = X.reindex(columns=list(expected), fill_value=0.0)
+            X = align_features(model, X)
 
             model_type = getattr(model, "model_type", "unknown")
 

@@ -10,6 +10,7 @@ Tables:
 
 import logging
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -391,6 +392,22 @@ class SupabaseModelRegistry:
 # Factory
 # ===================================
 _registry_instance = None
+
+
+def persist_artifact(registry: LocalModelRegistry | SupabaseModelRegistry, model_id: str, path: str | Path | None) -> None:
+    """Keep the artifact in the database too: the free tier wipes its local disk on every restart.
+
+    Best effort: the local artifact still serves this process, so a failure here must not break the training answer.
+    """
+    if not path or not hasattr(registry, "save_blob"):
+        return
+    try:
+        from app.ml.models.base import zip_model_dir
+
+        registry.save_blob(model_id, zip_model_dir(path))
+        logger.info(f"Model blob persisted to DB: {model_id}")
+    except Exception as e:
+        logger.warning(f"Failed to persist model blob {model_id}: {e}")
 
 
 def get_model_registry() -> LocalModelRegistry | SupabaseModelRegistry:

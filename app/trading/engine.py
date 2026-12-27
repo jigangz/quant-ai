@@ -92,6 +92,24 @@ class MockPriceProvider(PriceProvider):
             self._prices.update({k.upper(): v for k, v in prices.items()})
 
 
+class LastClosePriceProvider(PriceProvider):
+    """The newest daily close: from the price table, else from the market provider. None when nobody knows the symbol."""
+
+    def get_price(self, symbol: str) -> Optional[float]:
+        from app.db.prices_repo import get_prices
+        from app.providers import get_market_provider
+
+        symbol = symbol.upper()
+        try:
+            rows = get_prices(symbol, 1)
+            if not rows:
+                rows = get_market_provider().fetch(symbol, period="5d").sort_values("date", ascending=False).to_dict("records")
+        except Exception as e:
+            logger.warning(f"No price for {symbol}: {e}")
+            return None
+        return float(rows[0]["close"]) if rows else None
+
+
 class MatchingEngine:
     """
     Local order matching engine.
@@ -363,14 +381,14 @@ def get_matching_engine() -> MatchingEngine:
     """Get the global matching engine instance."""
     global _matching_engine
     if _matching_engine is None:
-        _matching_engine = MatchingEngine()
+        _matching_engine = MatchingEngine(price_provider=LastClosePriceProvider())
     return _matching_engine
 
 
 def reset_matching_engine() -> MatchingEngine:
     """Reset and return the global matching engine."""
     global _matching_engine
-    _matching_engine = MatchingEngine()
+    _matching_engine = MatchingEngine(price_provider=LastClosePriceProvider())
     return _matching_engine
 
 
@@ -390,6 +408,29 @@ def _make_order_result(order: Order) -> "OrderResult":
 def _rejected(reason: str) -> "OrderResult":
     from app.trading.models import OrderResult
     return OrderResult(status="rejected", reason=reason)
+
+
+def meta_gate(
+    ticker: str, side: str, qty: float, meta_model_id: str, score_threshold: Optional[float] = None,
+) -> Tuple[float, Optional[str]]:
+    """Score the signal with a meta-model: (half-Kelly sized quantity, None), or (0, why the order is refused)."""
+    from app.services import signal_scoring_service
+    from app.trading.models import PaperTradingConfig
+
+    threshold = PaperTradingConfig().default_score_threshold if score_threshold is None else score_threshold
+    try:
+        resp = signal_scoring_service.score_signal(signal_scoring_service.SignalScoreRequest(
+            ticker=ticker, meta_model_id=meta_model_id, signal=1 if side.lower() == "buy" else -1,
+        ))
+    except ValueError as e:
+        return 0, f"meta_model_error:{e}"
+
+    score = resp.get("reliability_score", 0.0)
+    if score < threshold:
+        return 0, f"meta_score_below_threshold:score={score:.3f}:threshold={threshold:.3f}"
+    # Half-Kelly sizing, clamped to at least 1 share
+    hint = resp.get("sizing_hint", {})
+    return max(1, int(qty * hint.get("half_kelly_fraction", 0.25) / hint.get("cap", 0.25))), None
 
 
 def place_order(
@@ -422,37 +463,9 @@ def place_order(
     """
     # V4 P3: Meta-label gating (opt-in — when meta_model_id is given)
     if meta_model_id is not None:
-        from app.services import signal_scoring_service
-        from app.trading.models import PaperTradingConfig
-
-        threshold = (
-            score_threshold
-            if score_threshold is not None
-            else PaperTradingConfig().default_score_threshold
-        )
-        try:
-            req = signal_scoring_service.SignalScoreRequest(
-                ticker=ticker,
-                meta_model_id=meta_model_id,
-                signal=1 if side == "buy" else -1,
-            )
-            resp = signal_scoring_service.score_signal(req)
-        except ValueError as e:
-            return _rejected(reason=f"meta_model_error:{e}")
-
-        score = resp.get("reliability_score", 0.0)
-        if score < threshold:
-            return _rejected(
-                reason=(
-                    f"meta_score_below_threshold:"
-                    f"score={score:.3f}:threshold={threshold:.3f}"
-                )
-            )
-        # Apply half-Kelly sizing, clamped to at least 1 share
-        hint = resp.get("sizing_hint", {})
-        kelly_frac = hint.get("half_kelly_fraction", 0.25)
-        cap = hint.get("cap", 0.25)
-        qty = max(1, int(qty * kelly_frac / cap))
+        qty, refused = meta_gate(ticker, side, qty, meta_model_id, score_threshold)
+        if refused:
+            return _rejected(reason=refused)
 
     # Legacy path: submit via MatchingEngine
     from app.trading.models import OrderCreate, OrderSide, OrderType

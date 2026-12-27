@@ -25,6 +25,9 @@ from typing import Sequence
 import numpy as np
 import pandas as pd
 
+# what an event adds to the indicators of the bar before it
+EVENT_FEATURES = ("signal_time_vol", "signal_strength", "time_since_last_signal")
+
 
 def build_event_features(
     ohlc_ta: pd.DataFrame,
@@ -63,11 +66,7 @@ def build_event_features(
         rows.append({"__idx": idx, **row})
 
     if not rows:
-        return pd.DataFrame(
-            columns=list(feature_cols) + [
-                "signal_time_vol", "signal_strength", "time_since_last_signal",
-            ]
-        )
+        return pd.DataFrame(columns=[*feature_cols, *EVENT_FEATURES])
 
     df = pd.DataFrame(rows).sort_values("__idx").reset_index(drop=True)
 

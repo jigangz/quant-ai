@@ -7,7 +7,26 @@ Adds technical analysis features to OHLCV data.
 All features use only past data (no future leakage).
 """
 
+import numpy as np
 import pandas as pd
+
+REALIZED_VOL = ["rv_5", "rv_20", "rv_60", "range_vol_5", "range_vol_20"]
+
+
+def add_realized_volatility(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Annualized volatility of the last week, month and quarter, from the closes and from each day's high-low range.
+
+    These are the inputs of a HAR model (Corsi 2009). volatility_5 and atr_14 are in dollars, so a model trained while a
+    share cost $5 misreads them at $300; these mean the same at any price and for any stock.
+    """
+    returns = df["close"].pct_change()
+    day_variance = np.log(df["high"] / df["low"]) ** 2 / (4 * np.log(2))  # Parkinson 1980
+    year = np.sqrt(252)
+    return df.assign(
+        **{f"rv_{n}": returns.rolling(n).std() * year for n in (5, 20, 60)},
+        **{f"range_vol_{n}": np.sqrt(day_variance.rolling(n).mean()) * year for n in (5, 20)},
+    )
 
 
 def add_technical_features(df: pd.DataFrame) -> pd.DataFrame:
@@ -109,7 +128,7 @@ def add_technical_features(df: pd.DataFrame) -> pd.DataFrame:
     # Clean up intermediate columns
     df = df.drop(columns=["bb_std"], errors="ignore")
 
-    return df
+    return add_realized_volatility(df)
 
 
 # Feature group definitions for DatasetBuilder
@@ -151,6 +170,7 @@ FEATURE_GROUPS = {
         "price_vs_ma20",
         "price_vs_ma50",
     ],
+    "realized_vol": REALIZED_VOL,
     # Legacy group for backward compatibility
     "technical": [
         "ma_5",

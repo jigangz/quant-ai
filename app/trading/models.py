@@ -45,6 +45,9 @@ class OrderCreate(BaseModel):
     limit_price: Optional[float] = Field(
         None, gt=0, description="Limit price (required for limit orders)"
     )
+    # Optional quality gate: the order is refused when the meta-model scores the signal below the threshold
+    meta_model_id: Optional[str] = None
+    score_threshold: Optional[float] = Field(None, ge=0, le=1)
 
     model_config = ConfigDict(json_schema_extra={
         "example": {

@@ -21,7 +21,7 @@ from app.trading import (
     PortfolioSnapshot,
     Trade,
 )
-from app.trading.engine import get_matching_engine, reset_matching_engine
+from app.trading.engine import get_matching_engine, meta_gate, reset_matching_engine
 from app.trading.portfolio import get_portfolio_manager, reset_portfolio_manager
 from app.trading.websocket import get_connection_manager, get_price_streamer
 from app.trading.models import OrderResponse, PortfolioHistoryResponse
@@ -45,6 +45,14 @@ async def place_order(order_request: OrderCreate):
     """
     try:
         engine = get_matching_engine()
+        if order_request.meta_model_id:
+            quantity, refused = meta_gate(order_request.symbol, order_request.side.value, order_request.quantity,
+                                          order_request.meta_model_id, order_request.score_threshold)
+            if refused:
+                order = Order(**order_request.model_dump(include={"symbol", "side", "order_type", "quantity", "limit_price"}),
+                              status=OrderStatus.REJECTED, reject_reason=refused)
+                return OrderResponse(success=False, order=order, message=refused, trade=None)
+            order_request = order_request.model_copy(update={"quantity": quantity})
         order, trade = engine.submit_order(order_request)
         
         if order.status == OrderStatus.REJECTED:

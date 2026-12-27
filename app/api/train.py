@@ -28,6 +28,7 @@ from app.db.model_registry import (
     ModelRecord,
     TrainingRunRecord,
     get_model_registry,
+    persist_artifact,
 )
 from app.services.training_service import TrainRequest, TrainingService
 
@@ -223,7 +224,7 @@ def _train_sync(request: TrainRequest) -> TrainSyncResponse:
     effective_model_id = result.model_id or run_record.id
     model_record = ModelRecord(
         id=effective_model_id,
-        name=request.model_name or f"{request.model_type}_{effective_model_id[:8]}",
+        name=request.model_name or f"{request.model_type}_{request.label_type}",
         model_type=result.model_type,
         tickers=result.tickers,
         feature_groups=result.feature_groups,
@@ -244,16 +245,7 @@ def _train_sync(request: TrainRequest) -> TrainSyncResponse:
     registry.insert_model(model_record)
     logger.info(f"Model registered: {model_record.id}")
 
-    # Persist the artifact into the DB so it survives stateless restarts
-    # (Render free tier wipes local disk). Best-effort: the local artifact
-    # still exists this process, so a failure here doesn't break the response.
-    if hasattr(registry, "save_blob") and result.model_path:
-        try:
-            from app.ml.models.base import zip_model_dir
-            registry.save_blob(model_record.id, zip_model_dir(result.model_path))
-            logger.info(f"Model blob persisted to DB: {model_record.id}")
-        except Exception as e:
-            logger.warning(f"Failed to persist model blob {model_record.id}: {e}")
+    persist_artifact(registry, model_record.id, result.model_path)
 
     # 5. Update run record
     run_record.success = True

@@ -30,6 +30,11 @@ import app.providers.base  # noqa: E402
 import app.explain.shap_explainer  # noqa: E402
 import app.explain.shap_to_text  # noqa: E402
 
+try:
+    import shap  # noqa: E402,F401
+except ImportError:  # optional outside requirements-prod.txt
+    pass
+
 
 @pytest.fixture(autouse=True, scope="session")
 def _create_db_tables():

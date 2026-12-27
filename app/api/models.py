@@ -329,6 +329,12 @@ def promote_model(model_id: str):
             detail={"error": "Model not found", "model_id": model_id},
         )
     
+    if record.label_type != "direction":
+        raise HTTPException(
+            status_code=400,
+            detail={"error": f"Only direction models can be promoted, this one predicts {record.label_type}", "model_id": model_id},
+        )
+
     # Promote
     cache = get_model_cache()
     success = cache.promote(model_id)

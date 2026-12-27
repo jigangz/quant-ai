@@ -379,13 +379,22 @@ def run_strategy_backtest(name: str, request: BacktestRequest):
             detail=f"Error generating signals: {str(e)}"
         )
     
-    # Simple backtest simulation
+    # Simple backtest simulation: every signal puts the whole capital long or short, costs are charged on both sides
     capital = request.initial_capital
     position = 0  # -1, 0, or 1
+    shares = 0.0
     entry_price = 0.0
     transaction_cost = request.transaction_cost_bps / 10000
     
     trades = []
+
+    def close_position(price: float) -> float:
+        """Book the trade; returns the capital after the exit cost (the entry cost was paid at entry)."""
+        gain = (price - entry_price) * position * shares
+        net = gain - (entry_price + price) * shares * transaction_cost
+        trades.append({"type": "close", "pnl": net, "profitable": net > 0})
+        return capital + gain - price * shares * transaction_cost
+
     portfolio_values = [capital]
     
     prices = df["close"].values
@@ -399,38 +408,24 @@ def run_strategy_backtest(name: str, request: BacktestRequest):
         if current_signal != position and current_signal != 0:
             # Close existing position
             if position != 0:
-                pnl = (current_price - entry_price) * position
-                trade_cost = abs(entry_price) * transaction_cost + abs(current_price) * transaction_cost
-                capital += pnl - trade_cost
-                trades.append({
-                    "type": "close",
-                    "pnl": pnl - trade_cost,
-                    "profitable": pnl > 0
-                })
+                capital = close_position(current_price)
             
             # Open new position
             position = int(current_signal)
             entry_price = current_price
-            capital -= abs(current_price) * transaction_cost
+            shares = capital / current_price
+            capital -= current_price * shares * transaction_cost
         
         # Mark-to-market
         if position != 0:
-            unrealized_pnl = (current_price - entry_price) * position
+            unrealized_pnl = (current_price - entry_price) * position * shares
             portfolio_values.append(capital + unrealized_pnl)
         else:
             portfolio_values.append(capital)
     
     # Close any remaining position
     if position != 0:
-        final_price = prices[-1]
-        pnl = (final_price - entry_price) * position
-        trade_cost = abs(entry_price) * transaction_cost + abs(final_price) * transaction_cost
-        capital += pnl - trade_cost
-        trades.append({
-            "type": "close",
-            "pnl": pnl - trade_cost,
-            "profitable": pnl > 0
-        })
+        capital = close_position(prices[-1])
     
     final_capital = capital
     

@@ -25,9 +25,10 @@ from pydantic import BaseModel
 
 from app.services.primary_signal_service import (
     PrimarySignalSpec,
+    canonical_strategy,
     generate_primary_signals,
 )
-from app.services.meta_label_features import build_event_features
+from app.services.meta_label_features import EVENT_FEATURES, build_event_features
 
 
 class SignalScoreRequest(BaseModel):
@@ -43,15 +44,15 @@ class SignalScoreRequest(BaseModel):
 # ---- Wrapped externals (monkeypatchable) ----
 
 def _load_meta_model(model_id: str) -> dict[str, Any]:
+    """The stored meta-model and the set-up it was trained with."""
+    from app.db.model_registry import get_model_registry
     from app.services.model_cache import get_model_cache
-    cache = get_model_cache()
-    info = cache.load(model_id)
-    if info is None:
+
+    record = get_model_registry().get_model(model_id)
+    model = get_model_cache().get(model_id) if record and record.label_type == "meta_label" else None
+    if model is None:
         raise ValueError(f"meta_model_not_found:{model_id}")
-    return {
-        "model": info.model, "metadata": info.metadata,
-        "extras": getattr(info, "extras", {}),
-    }
+    return {"model": model, "extras": record.extras or {}, "metrics": record.metrics or {}, "features": record.feature_names}
 
 
 def _fetch_ohlc_ta(ticker: str, lookback: int, feature_group: str) -> pd.DataFrame:
@@ -62,74 +63,60 @@ def _fetch_ohlc_ta(ticker: str, lookback: int, feature_group: str) -> pd.DataFra
 
 # ---- Orchestrator ----
 
-def score_signal(req: SignalScoreRequest) -> dict[str, Any]:
-    """Score a signal using a trained meta-label model.
+def _primary_spec(req: SignalScoreRequest, trained_on: dict) -> PrimarySignalSpec:
+    """The signal source the caller named, else the one the meta-model was trained on."""
+    if req.strategy_name:
+        return PrimarySignalSpec(source="strategy", strategy_name=req.strategy_name, strategy_params=req.strategy_params or {})
+    if req.primary_model_id:
+        return PrimarySignalSpec(source="model", primary_model_id=req.primary_model_id)
+    return PrimarySignalSpec(**trained_on)
 
-    Full implementation per Task 7 of the P3 plan. For now returns a skeleton
-    response until the full service is wired in P3-7.
-    """
+
+def score_signal(req: SignalScoreRequest) -> dict[str, Any]:
+    """How reliable a signal is, according to a trained meta-label model."""
+    from app.services.meta_label_service import _compute_vol_series
+
     record = _load_meta_model(req.meta_model_id)
     meta_cfg = record.get("extras", {}).get("meta_label", {})
     primary_cfg = meta_cfg.get("primary", {})
     barrier_cfg = meta_cfg.get("barrier", {})
     feature_group = record.get("metadata", {}).get("feature_group", "ta_basic")
-    feature_set = meta_cfg.get("feature_set", [])
+    feature_set = meta_cfg.get("feature_set") or list(record.get("features") or [])
 
-    ohlc_ta = _fetch_ohlc_ta(req.ticker, 300, feature_group)
+    ohlc_ta = _fetch_ohlc_ta(req.ticker, 300, feature_group).reset_index(drop=True)
+    dates = pd.to_datetime(ohlc_ta["date"]).dt.tz_localize(None).dt.normalize()
+    signals, strengths = generate_primary_signals(_primary_spec(req, primary_cfg), ohlc_ta)
 
-    # Resolve mode
+    # Which bar is scored
     if req.signal is not None:
         # Mode A: explicit signal
-        target_ts = (
-            pd.Timestamp(req.timestamp) if req.timestamp
-            else pd.Timestamp(ohlc_ta["date"].iloc[-1])
-        )
-        signal = int(req.signal)
-        signal_strength = 1.0
+        day = pd.Timestamp(req.timestamp).tz_localize(None).normalize() if req.timestamp else dates.iloc[-1]
+        bars = np.flatnonzero(dates == day)
+        if len(bars) == 0:
+            raise ValueError(f"timestamp_out_of_range:{req.timestamp}")
+        at, signal = int(bars[0]), int(req.signal)
     else:
-        # Mode B / C: auto-trigger via primary
-        source = primary_cfg.get("source", "strategy")
-        if req.strategy_name:
-            spec = PrimarySignalSpec(source="strategy", strategy_name=req.strategy_name,
-                                     strategy_params=req.strategy_params or {})
-        elif req.primary_model_id:
-            spec = PrimarySignalSpec(source="model", primary_model_id=req.primary_model_id)
-        else:
-            spec = PrimarySignalSpec(**primary_cfg)
-        sigs, strs = generate_primary_signals(spec, ohlc_ta)
-        last_nonzero = sigs[sigs != 0]
-        if len(last_nonzero) == 0:
+        # Mode B / C: what the primary says on the newest bar
+        at, signal = len(ohlc_ta) - 1, int(signals.iloc[-1])
+        if signal == 0:
             return {
                 "triggered": False, "signal": 0, "reason": "primary_silent",
                 "reliability_score": 0.0, "expected_R": 0.0,
                 "recommended_action": "skip",
                 "sizing_hint": {"half_kelly_fraction": 0.0, "raw_kelly": 0.0, "cap": 0.25},
                 "meta_model": {"id": req.meta_model_id},
+                "signal_date": dates.iloc[-1].date().isoformat(),
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             }
-        last_idx = last_nonzero.index[-1]
-        signal = int(last_nonzero.iloc[-1])
-        signal_strength = float(strs.iloc[last_idx])
-        target_ts = pd.Timestamp(ohlc_ta["date"].iloc[last_idx])
 
-    # Build features at target_ts − 1 bar
-    ohlc_dates = pd.to_datetime(ohlc_ta["date"])
-    date_idx_map = {pd.Timestamp(d): i for i, d in enumerate(ohlc_dates)}
-    row_idx = date_idx_map.get(target_ts)
-    if row_idx is None or row_idx == 0:
-        feat_row = {c: 0.0 for c in feature_set}
-    else:
-        lag = row_idx - 1
-        feat_row = {c: float(ohlc_ta[c].iloc[lag]) for c in feature_set if c in ohlc_ta.columns}
-
-    feat_row.setdefault("signal_time_vol", 0.0)
-    feat_row.setdefault("signal_strength", signal_strength)
-    feat_row.setdefault("time_since_last_signal", float(len(ohlc_ta)))
-
-    meta_model = record["model"]
-    ordered_cols = feature_set if feature_set else list(feat_row.keys())
-    X = np.array([[feat_row.get(c, 0.0) for c in ordered_cols]])
-    proba = float(meta_model.predict_proba(X)[0, 1])
+    # The same features as in training, from the same function: this event, with the one before it for the gap between them
+    before = np.flatnonzero(signals.to_numpy()[:at])[-1:].tolist()
+    events = pd.DataFrame({"event_time": ohlc_ta["date"].iloc[[*before, at]], "signal_strength": strengths.iloc[[*before, at]]})
+    vol, _ = _compute_vol_series(ohlc_ta, barrier_cfg.get("vol_source", "realized_sigma"), req.ticker)
+    columns = [c for c in feature_set if c not in EVENT_FEATURES and c in ohlc_ta.columns]
+    row = build_event_features(ohlc_ta, events, vol, str(primary_cfg.get("strategy_name")), columns or ["close"]).iloc[-1]
+    X = np.array([[float(row.get(c, 0.0)) for c in feature_set or row.index]])
+    proba = float(record["model"].predict_proba(X)[0, 1])
 
     # Scoring thresholds
     if proba >= 0.65:
@@ -145,7 +132,9 @@ def score_signal(req: SignalScoreRequest) -> dict[str, Any]:
     raw_kelly = edge / max(1.0 - proba, 0.01)
     half_kelly = min(raw_kelly / 2, cap)
 
-    cv_auc = meta_cfg.get("cv", {}).get("metrics", {}).get("auc_mean", 0.0)
+    cv_auc = meta_cfg.get("cv", {}).get("metrics", {}).get("auc_mean")
+    if cv_auc is None:  # models registered before the CV metrics were stored with the set-up
+        cv_auc = record.get("metrics", {}).get("cv_auc_mean", 0.0)
 
     return {
         "triggered": True,
@@ -159,6 +148,7 @@ def score_signal(req: SignalScoreRequest) -> dict[str, Any]:
             "primary_source": f"{primary_cfg.get('source', 'strategy')}:{primary_cfg.get('strategy_name', '')}",
             "cv_auc": cv_auc,
         },
+        "signal_date": dates.iloc[at].date().isoformat(),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -166,9 +156,6 @@ def score_signal(req: SignalScoreRequest) -> dict[str, Any]:
 # =====================================
 # Coverage aggregation (P4-1)
 # =====================================
-
-KNOWN_STRATEGIES = {"ma_cross", "rsi_strategy", "bollinger_breakout", "sentiment_driven"}
-
 
 def _list_meta_records() -> list[dict]:
     """Return all registered meta-label model records.
@@ -247,7 +234,9 @@ def _write_prediction_log(
 
 def compute_coverage(strategy_name: str) -> dict:
     """Aggregate meta-label coverage for a given primary strategy."""
-    if strategy_name not in KNOWN_STRATEGIES:
+    from app.strategies import get_registry
+
+    if canonical_strategy(strategy_name) not in get_registry().list_strategies():
         raise ValueError(f"strategy_not_found:{strategy_name}")
 
     records = _list_meta_records()
@@ -259,7 +248,7 @@ def compute_coverage(strategy_name: str) -> dict:
             primary_cfg = meta_cfg.get("primary") or {}
             if primary_cfg.get("source") != "strategy":
                 continue
-            if primary_cfg.get("strategy_name") != strategy_name:
+            if canonical_strategy(primary_cfg.get("strategy_name")) != canonical_strategy(strategy_name):
                 continue
             # Prefer extras.meta_label.cv.metrics.auc_mean if present;
             # fall back to top-level metrics["cv_auc_mean"] (older records

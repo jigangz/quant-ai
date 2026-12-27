@@ -30,13 +30,7 @@ load_dotenv(override=True)
 logging.disable(logging.WARNING)
 
 from app.services.training_service import TrainingService, TrainRequest  # noqa: E402
-
-# (label_type, model_type, feature_groups, tickers)
-JOBS = [
-    ("direction", "xgboost", ["ta_basic", "momentum", "volatility"], ["AAPL", "MSFT", "NVDA"]),
-    ("direction", "lightgbm", ["ta_basic", "momentum"], ["TSLA", "AMZN"]),
-    ("volatility", "xgboost", ["ta_basic", "volatility"], ["AAPL", "MSFT", "NVDA"]),
-]
+from scripts.demo_models import JOBS  # noqa: E402
 
 _INSERT = text(
     """INSERT INTO model_registry
@@ -53,17 +47,9 @@ def main() -> None:
     svc = TrainingService()
     seeded = []
 
-    for label_type, model_type, fgroups, tickers in JOBS:
-        req = TrainRequest(
-            tickers=tickers,
-            feature_groups=fgroups,
-            horizon_days=5,
-            label_type=label_type,
-            model_type=model_type,
-            search_mode="none",
-            save_model=True,
-        )
-        res = svc.train(req)
+    for job in JOBS:
+        label_type, model_type = job["label_type"], job["model_type"]
+        res = svc.train(TrainRequest(**job))
         if not getattr(res, "success", True) or not getattr(res, "model_id", None):
             print(f"  skip {label_type}/{model_type}: training produced no model")
             continue
