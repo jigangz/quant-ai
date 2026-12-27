@@ -195,6 +195,7 @@ def _train_sync(request: TrainRequest) -> TrainSyncResponse:
         feature_groups=request.feature_groups,
         model_params=request.model_params,
         horizon_days=request.horizon_days,
+        label_type=request.label_type,
     )
     
     start_time = datetime.utcnow()
@@ -252,6 +253,9 @@ def _train_sync(request: TrainRequest) -> TrainSyncResponse:
     run_record.model_id = model_record.id
     run_record.metrics = result.metrics
     run_record.training_time_seconds = training_time
+    run_record.completed_at = end_time
+    for field in ("train_samples", "val_samples", "test_samples", "train_date_range"):
+        setattr(run_record, field, getattr(result, field))
     registry.insert_run(run_record)
 
     # 6. Return response

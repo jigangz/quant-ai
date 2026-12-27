@@ -9,6 +9,7 @@ GET /runs/{run_id}/reproduce - Get reproduction command
 """
 
 import logging
+from datetime import timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
@@ -61,6 +62,7 @@ class RunStatus(BaseModel):
     # Config
     tickers: list[str] = []
     model_type: str = ""
+    label_type: str | None = None
     feature_groups: list[str] = []
     model_params: dict[str, Any] = {}
     horizon_days: int = 5
@@ -75,6 +77,24 @@ class RunStatus(BaseModel):
     
     # Error (if failed)
     error: str | None = None
+
+
+def _describe(run) -> RunStatus:
+    """A stored run. Its times are UTC without saying so, and a browser would take that for its own time zone."""
+    def utc(moment):
+        return moment.replace(tzinfo=timezone.utc).isoformat() if moment else None
+
+    record = run.model_dump()
+    same = {k: record[k] for k in RunStatus.model_fields if k in record and k not in ("started_at", "ended_at")}
+    return RunStatus(
+        **same,
+        job_id=run.id,
+        status="completed" if run.success else "failed" if run.error else "pending",
+        started_at=utc(run.started_at),
+        ended_at=utc(run.completed_at),
+        experiment=ExperimentInfo(**{k: record[k] for k in ExperimentInfo.model_fields}),
+        data_info=DataInfo(**{k: record[k] for k in DataInfo.model_fields}),
+    )
 
 
 class RunListResponse(BaseModel):
@@ -109,47 +129,13 @@ def get_run_status(run_id: str):
     - Data split info
     - Python + package versions
     """
-    # First check RQ job status
-    job_status = get_job_status(run_id)
-    
-    # Also check database for persisted run record
     from app.db.model_registry import get_model_registry
-    registry = get_model_registry()
-    run_record = registry.get_run(run_id)
-    
-    if run_record:
-        # Use database record (more complete)
-        return RunStatus(
-            job_id=run_id,
-            status="completed" if run_record.success else "failed" if run_record.error else "pending",
-            training_time_seconds=run_record.training_time_seconds,
-            tickers=run_record.tickers,
-            model_type=run_record.model_type,
-            feature_groups=run_record.feature_groups,
-            model_params=run_record.model_params,
-            horizon_days=run_record.horizon_days,
-            experiment=ExperimentInfo(
-                git_sha=run_record.git_sha,
-                git_branch=run_record.git_branch,
-                git_dirty=run_record.git_dirty,
-                data_hash=run_record.data_hash,
-                config_hash=run_record.config_hash,
-                python_version=run_record.python_version,
-                packages=run_record.packages,
-            ),
-            data_info=DataInfo(
-                train_samples=run_record.train_samples,
-                val_samples=run_record.val_samples,
-                test_samples=run_record.test_samples,
-                train_date_range=run_record.train_date_range,
-                val_date_range=run_record.val_date_range,
-                test_date_range=run_record.test_date_range,
-            ),
-            model_id=run_record.model_id,
-            metrics=run_record.metrics,
-            error=run_record.error,
-        )
-    
+
+    if record := get_model_registry().get_run(run_id):
+        return _describe(record)
+
+    job_status = get_job_status(run_id)
+
     # Fall back to RQ job status
     return RunStatus(
         job_id=job_status["job_id"],
@@ -192,42 +178,10 @@ def list_runs(
     if ticker:
         runs = [r for r in runs if ticker in r.tickers]
     
-    # Convert to response
-    run_statuses = []
-    for run in runs:
-        run_status = "completed" if run.success else "failed" if run.error else "pending"
-        
-        # Skip if status filter doesn't match
-        if status and run_status != status:
-            continue
-            
-        run_statuses.append(
-            RunStatus(
-                job_id=run.id,
-                status=run_status,
-                training_time_seconds=run.training_time_seconds,
-                tickers=run.tickers,
-                model_type=run.model_type,
-                feature_groups=run.feature_groups,
-                horizon_days=run.horizon_days,
-                experiment=ExperimentInfo(
-                    git_sha=run.git_sha,
-                    git_branch=run.git_branch,
-                    git_dirty=run.git_dirty,
-                    config_hash=run.config_hash,
-                ),
-                data_info=DataInfo(
-                    train_samples=run.train_samples,
-                    val_samples=run.val_samples,
-                    test_samples=run.test_samples,
-                ),
-                model_id=run.model_id,
-                metrics=run.metrics,
-                error=run.error,
-            )
-        )
-    
-    return RunListResponse(runs=run_statuses, total=len(run_statuses))
+    described = [_describe(run) for run in runs]
+    if status:
+        described = [run for run in described if run.status == status]
+    return RunListResponse(runs=described, total=len(described))
 
 
 # ===================================

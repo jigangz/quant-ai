@@ -307,7 +307,7 @@ python -m scripts.seed_demo_models                             # retrain the sit
 ## Testing
 
 ```bash
-# Backend — 594 tests (unit + integration + contract)
+# Backend — 595 tests (unit + integration + contract)
 pytest tests/
 
 # Frontend — 132 tests
@@ -378,7 +378,7 @@ quant-ai/
 ├── observability/            # Prometheus + Grafana configs + dashboard
 ├── docs/                     # Architecture + specs + implementation plans
 ├── scripts/                  # Helper scripts
-├── tests/                    # 594 backend tests (unit + integration + contract)
+├── tests/                    # 595 backend tests (unit + integration + contract)
 ├── docker-compose.yml        # Full local stack
 ├── Dockerfile                # Multi-stage API image
 ├── Dockerfile.consumer       # Events consumer image

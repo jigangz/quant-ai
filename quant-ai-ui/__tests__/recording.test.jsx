@@ -109,6 +109,7 @@ describe("the site while the API is asleep", () => {
     await expectComplete();
     await user.click(screen.getByRole("tab", { name: "Runs" }));
     expect(await screen.findAllByText("completed")).not.toHaveLength(0);
+    expect(screen.queryAllByText("—")).toEqual([]); // every run says when it started and how good it is
     await expectComplete();
   });
 

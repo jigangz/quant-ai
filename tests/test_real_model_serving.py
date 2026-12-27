@@ -228,8 +228,9 @@ def test_ablation_groups_change_the_columns():
     assert (response.status_code, response.json()["detail"]) == (400, "unknown_feature_set:sentiment")
 
 
-def test_an_ablation_leaves_no_models_behind(register, monkeypatch, tmp_path):
-    """They are only measured; kept, they would show up in the leaderboard and the signal console."""
+@pytest.fixture
+def can_train(register, monkeypatch, tmp_path):
+    """Trainings learn from made-up prices, and whatever they keep goes to a folder of its own."""
     from app.core.settings import settings
 
     prices = _prices(700)
@@ -237,6 +238,22 @@ def test_an_ablation_leaves_no_models_behind(register, monkeypatch, tmp_path):
     monkeypatch.setattr("app.ml.dataset.builder.get_market_provider", lambda *a, **k: provider)
     monkeypatch.setattr("app.services.meta_label_service._fetch_ohlc", lambda *a: prices.drop(columns="ticker"))
     monkeypatch.setattr(settings, "STORAGE_LOCAL_PATH", str(tmp_path / "kept"))
+    monkeypatch.setattr("app.api.train._check_queue_backend", lambda: False)  # answer with the finished model
+
+
+def test_a_training_run_says_what_it_did_and_when(can_train):
+    made = client.post("/train", json={"tickers": ["AAPL"], "label_type": "volatility", "model_type": "logistic", "feature_groups": ["realized_vol"]})
+    assert made.status_code == 200, made.text
+    [run] = client.get("/runs").json()["runs"]
+    assert run == client.get(f"/runs/{made.json()['training_run_id']}").json()
+    assert (run["status"], run["label_type"], run["model_id"]) == ("completed", "volatility", made.json()["id"])
+    assert run["started_at"].endswith("+00:00") and run["started_at"] < run["ended_at"]
+    assert run["data_info"]["train_samples"] > 300
+    assert [len(client.get(f"/runs?status={s}").json()["runs"]) for s in ("completed", "failed")] == [1, 0]
+
+
+def test_an_ablation_leaves_no_models_behind(can_train, tmp_path):
+    """They are only measured; kept, they would show up in the leaderboard and the signal console."""
     ask = {"ticker": "AAPL", "targets": ["direction", "volatility", "meta_label"],
            "feature_sets": [{"name": "a", "groups": ["ta_basic"]}, {"name": "b", "groups": ["ta_basic", "momentum"]}]}
     matrix = client.post("/api/ablation/run", json=ask).json()["matrix"]
