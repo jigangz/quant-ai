@@ -1,7 +1,7 @@
 """Load daily OHLCV from yfinance into the database, or bring the stored prices up to date.
 
 Usage:
-    python -m scripts.backfill_prices --universe stored --days 10      # the regular refresh: every stock already stored
+    python -m scripts.backfill_prices --universe live --days 10        # the regular refresh: what is stored + what the site shows
     python -m scripts.backfill_prices                      # legacy 10-ticker list
     python -m scripts.backfill_prices --universe sp500     # full S&P 500 (point-in-time backfill set + semis)
     python -m scripts.backfill_prices --universe sp500 --limit 120   # first 120 (MVP)
@@ -13,8 +13,8 @@ training has the dropped tickers too — survivorship-bias fix. Idempotent
 (ON CONFLICT DO UPDATE).
 
 yfinance adjusts old prices for every dividend and split, so new days do not
-always fit the stored ones. A stock whose stored closes no longer match, or
-with days missing in between, is loaded again from the first stored day.
+always fit the stored ones. A stock that is new, whose stored closes no longer
+match, or with days missing in between, is loaded from the first stored day on.
 """
 
 from __future__ import annotations
@@ -39,10 +39,11 @@ EXTRA_TICKERS = ["ASML", "TSM", "LITE"]
 
 
 def resolve_universe(name: str, since: str, limit: int | None) -> list[str]:
-    if name == "stored":
+    if name == "live":
         from app.db.prices_repo import stored_days
+        from scripts.build_demo_snapshot import SITE
 
-        tickers = sorted(stored_days())
+        tickers = sorted({*stored_days(), *SITE})
     elif name == "sp500":
         from app.data.universe import backfill_universe
 
@@ -97,9 +98,9 @@ def _rows_for(df: pd.DataFrame, ticker: str, multi: bool) -> list[dict]:
 
 def continues(last: date | None, stored: pd.DataFrame | None, fresh: list[dict]) -> bool:
     """Whether the new days simply follow the stored ones: no day is missing in between and no stored close has changed."""
-    if last is None or not fresh:
+    if not fresh:
         return True
-    if str(last) < fresh[0]["date"] or stored is None:
+    if last is None or stored is None or str(last) < fresh[0]["date"]:
         return False
     old = {str(day)[:10]: close for day, close in zip(stored["date"], stored["close"])}
     return all(abs(r["close"] / old[r["date"]] - 1) < 1e-4 for r in fresh if old.get(r["date"]))
@@ -107,7 +108,7 @@ def continues(last: date | None, stored: pd.DataFrame | None, fresh: list[dict])
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--universe", default="default", choices=["default", "sp500", "stored"])
+    ap.add_argument("--universe", default="default", choices=["default", "sp500", "live"])
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--days", type=int, default=730)
     ap.add_argument("--batch", type=int, default=40, help="tickers per yf.download call")
@@ -145,7 +146,7 @@ def main() -> int:
         stored = get_prices_batch(batch, since_days=args.days) if start > first else {}
         broken = [t for t in batch if start > first and not continues(known.get(t, (None, None))[1], stored.get(t), loaded[t])]
         if broken:
-            logger.info(f"  adjusted or with days missing, loading them whole: {broken}")
+            logger.info(f"  new, adjusted or with days missing, loading them whole: {broken}")
             whole = load(broken, first)
             loaded |= {t: whole.get(t, []) for t in broken}  # rather nothing new than a break in the series
         for t in batch:

@@ -149,7 +149,7 @@ Full OpenAPI docs: [https://quant-ai-qzrg.onrender.com/docs](https://quant-ai-qz
 | Frontend state | TanStack Query v5 (server state) + Zustand (WebSocket live store) |
 | Frontend forms | react-hook-form + zod |
 | Frontend fonts | Geist + Geist Mono (@font-face woff2) |
-| Frontend tests | Vitest + @testing-library/react (125 tests: pages, features, api hooks, and every page rendered from recorded API answers) |
+| Frontend tests | Vitest + @testing-library/react (129 tests: pages, features, api hooks, and every page rendered from recorded API answers) |
 | Container | Docker (multi-stage, separate api + consumer images) |
 | Orchestration | Kubernetes (manifests in `k8s/`) + Horizontal Pod Autoscaler |
 | CI | GitHub Actions (unit + contract + frontend test + docker build + post-deploy health check + keep-alive cron) |
@@ -274,21 +274,21 @@ The `DatasetBuilder` enforces this via `SplitConfig` with `train_ratio`/`val_rat
 
 ## Data pipeline
 
-The frontend is designed to run on real market data — one idempotent script seeds it:
+The site runs on real market data; one idempotent script loads it and keeps it current:
 
 | Component | Detail |
 |-----------|--------|
 | Source | yfinance (free, no API key needed) |
-| Loader | `scripts/backfill_prices.py` — idempotent (`ON CONFLICT DO NOTHING`) |
-| Target | Supabase `prices` table (10 tickers × 2 years of daily candles) |
-| Tickers | AAPL, MSFT, GOOGL, AMZN, NVDA, TSLA, META, JPM, V, WMT |
+| Loader | `scripts/backfill_prices.py` — upserts, so it can run any time; a stock is loaded again as a whole when a dividend or split has changed its stored prices |
+| Target | Supabase `prices` table, daily candles since April 2024 |
+| Tickers | S&P 500 members since then, the ones that left the index included, plus the stocks the site compares with |
 | RLS | `service_role` full access + public read via anon key |
 | Schema | `scripts/create_prices_table.sql` (declarative, programmatic creation via SQLAlchemy) |
 
-Re-run any time without duplicates:
-
 ```bash
-python -m scripts.backfill_prices
+python -m scripts.backfill_prices                              # 10 tickers for a local start
+python -m scripts.backfill_prices --universe live --days 10    # bring everything the site uses up to date
+python -m scripts.seed_demo_models                             # retrain the site's models and swap them in
 ```
 
 ---
@@ -306,10 +306,10 @@ python -m scripts.backfill_prices
 ## Testing
 
 ```bash
-# Backend — 575 tests (unit + integration + contract)
+# Backend — 587 tests (unit + integration + contract)
 pytest tests/
 
-# Frontend — 125 tests
+# Frontend — 129 tests
 cd quant-ai-ui && npx vitest run
 
 # Ruff lint
@@ -377,7 +377,7 @@ quant-ai/
 ├── observability/            # Prometheus + Grafana configs + dashboard
 ├── docs/                     # Architecture + specs + implementation plans
 ├── scripts/                  # Helper scripts
-├── tests/                    # 575 backend tests (unit + integration + contract)
+├── tests/                    # 587 backend tests (unit + integration + contract)
 ├── docker-compose.yml        # Full local stack
 ├── Dockerfile                # Multi-stage API image
 ├── Dockerfile.consumer       # Events consumer image

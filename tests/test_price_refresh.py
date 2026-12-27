@@ -94,7 +94,8 @@ def refresh(prices, monkeypatch):
             t: (date.fromisoformat(min(closes(t))), date.fromisoformat(max(closes(t)))) for t in ("AAPL", "MSFT", "GONE")
             if closes(t)})
         monkeypatch.setattr(prices_repo, "get_prices_batch", stored)
-        monkeypatch.setattr("sys.argv", ["backfill_prices", "--universe", "stored", "--days", "5"])
+        monkeypatch.setattr("scripts.build_demo_snapshot.SITE", ["AAPL", "NEW"])
+        monkeypatch.setattr("sys.argv", ["backfill_prices", "--universe", "live", "--days", "5"])
         return backfill_prices.main()
 
     return run
@@ -116,6 +117,13 @@ def test_refresh_leaves_no_hole_after_a_long_break(prices, refresh):
     now = {"2026-06-01": 200.0, "2026-06-11": 201.0, "2026-09-01": 205.0, "2026-12-24": 211.0}
     assert refresh({"AAPL": {"2026-06-01": 100.0, "2026-12-24": 111.0}, "MSFT": now}) == 0
     assert closes("MSFT") == now
+
+
+def test_refresh_loads_a_stock_the_site_shows_for_the_first_time(prices, refresh):
+    prices("AAPL", {"2026-06-01": 100.0, "2026-12-22": 110.0})
+    now = {"2026-06-01": 10.0, "2026-09-01": 11.0, "2026-12-24": 12.0}
+    assert refresh({"AAPL": {"2026-12-22": 110.0}, "NEW": now}) == 0
+    assert closes("NEW") == now
 
 
 def test_refresh_loads_a_stock_whole_after_a_split(prices, refresh):
