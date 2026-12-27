@@ -7,9 +7,8 @@ They are trained on this computer by the same calls the recording is made with (
 throw-away registry, and then copied into the database DATABASE_URL names: rows into model_registry and training_runs, and
 artifacts into model_artifacts, because the free server loses its disk with every restart. It is also too small to train them.
 
-Models of the same kinds that were active before are archived, not deleted. The ranking model stays as it is, it has its
-own script (train_and_publish_xs.py). A running server remembers the promoted model: restart it, or promote it once more
-over the API.
+Models of the same kinds that were active before are archived, not deleted; that also clears away what visitors trained.
+The ranking model stays as it is, it has its own script (train_and_publish_xs.py).
 """
 
 from __future__ import annotations
@@ -18,12 +17,15 @@ import argparse
 import json
 import os
 import tempfile
+import urllib.request
 from pathlib import Path
 
 from dotenv import dotenv_values
 from sqlalchemy import create_engine, text
 
 from scripts.build_demo_snapshot import ROOT, quiet_environment, train
+
+API = "https://quant-ai-qzrg.onrender.com"
 
 
 def _insert(con, table: str, row: dict) -> None:
@@ -49,6 +51,13 @@ def publish(engine, models: list[dict], blobs: dict[str, bytes], promoted: str, 
             _insert(con, "training_runs", run)
         con.execute(text("update model_registry set is_promoted = true where id = :id"), {"id": promoted})
     return archived
+
+
+def switch_over(promoted: str) -> str:
+    """The running server keeps the promoted model in memory, so it has to be told about the new one."""
+    request = urllib.request.Request(f"{API}/models/{promoted}/promote", method="POST")
+    with urllib.request.urlopen(request, timeout=90) as answer:  # it may have to wake up first
+        return json.load(answer)["promoted_id"]
 
 
 def main() -> int:
@@ -83,6 +92,7 @@ def main() -> int:
         return 0
     archived = publish(create_engine(live, connect_args={"prepare_threshold": None}), models, blobs, promoted, runs)
     print(f"{len(models)} models and {len(runs)} training runs are live, {archived} older models archived")
+    print(f"The server forecasts with {switch_over(promoted)}")
     return 0
 
 
