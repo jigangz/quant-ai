@@ -29,7 +29,7 @@ jobs:
     needs: lint
     strategy:
       matrix:
-        python-version: ["3.9", "3.12"]
+        python-version: ["3.11", "3.12"]  # 3.11 is what the Dockerfile runs
 
     env:
       PYTHONPATH: .
