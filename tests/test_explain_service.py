@@ -14,6 +14,10 @@ class TestExplainServiceLazyLoad:
         # Reset global explainer state before each test
         explain_mod._explainer = None
 
+    def teardown_method(self):
+        # and after it, or the next test that asks for an explanation gets the stand-in
+        explain_mod._explainer = None
+
     def test_import_does_not_create_explainer_eagerly(self):
         """Module-level _explainer must be None right after (re)load."""
         with patch(
