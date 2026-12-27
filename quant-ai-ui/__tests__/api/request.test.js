@@ -29,6 +29,7 @@ const json = (body, status = 200) => ({
   ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body),
 });
 const never = () => new Promise(() => {});
+const READY = json({ status: "ready", prices_until: "2999-01-02" });
 
 /** The API client with a fresh memory; `api(path)` answers for the API, the recording is always there. */
 async function site(api) {
@@ -46,7 +47,7 @@ afterEach(() => vi.useRealTimers());
 describe("while the API answers", () => {
   it("shows what it says, and why it refuses", async () => {
     const s = await site(async (path) =>
-      path === "/health/ready" ? json({}) : path.includes("ZZZ") ? json({ detail: "no such ticker" }, 404) : json(["live"]));
+      path === "/health/ready" ? READY : path.includes("ZZZ") ? json({ detail: "no such ticker" }, 404) : json(["live"]));
     expect(await s.getMarket("AAPL")).toEqual(["live"]);
     await expect(s.getMarket("ZZZ")).rejects.toThrow("API error 404: no such ticker");
     expect(s.mode()).toBe("live");
@@ -54,13 +55,13 @@ describe("while the API answers", () => {
 
   it("reads the field errors of FastAPI", async () => {
     const s = await site(async (path) =>
-      path === "/health/ready" ? json({}) : json({ detail: [{ loc: ["body", "quantity"], msg: "must be positive" }] }, 422));
+      path === "/health/ready" ? READY : json({ detail: [{ loc: ["body", "quantity"], msg: "must be positive" }] }, 422));
     await expect(s.placeOrder({})).rejects.toThrow("API error 422: quantity: must be positive");
   });
 
   it("falls back to the recording when it breaks, and for the whole site", async () => {
     let up = true;
-    const s = await site(async (path) => (path === "/health/ready" || up ? json(["live"]) : json({}, 502)));
+    const s = await site(async (path) => (path === "/health/ready" ? READY : up ? json(["live"]) : json({}, 502)));
     expect(await s.getMarket("AAPL")).toEqual(["live"]);
     up = false;
     expect(await s.getMarket("AAPL")).toEqual(DAY.AAPL);
@@ -70,7 +71,7 @@ describe("while the API answers", () => {
   });
 
   it("does not wait forever, but keeps waiting for what the recording does not hold", async () => {
-    const s = await site(async (path) => (path === "/health/ready" ? json({}) : never()));
+    const s = await site(async (path) => (path === "/health/ready" ? READY : never()));
     const [known, unknown] = [s.getMarket("AAPL"), s.train({})];
     const settled = vi.fn();
     unknown.finally(settled);
@@ -83,8 +84,8 @@ describe("while the API answers", () => {
 describe("while the API has old prices", () => {
   const until = (day) => async (path) => json(path === "/health/ready" ? { status: "ready", prices_until: day } : ["live"]);
 
-  it("shows the recording as long as that is the newer one", async () => {
-    const s = await site(until("2020-01-02"));
+  it.each(["2020-01-02", null])("shows the recording as long as that is the newer one (%s)", async (day) => {
+    const s = await site(until(day));
     const answer = s.getMarket("AAPL");
     await vi.advanceTimersByTimeAsync(2600);
     expect(await answer).toEqual(DAY.AAPL);
@@ -103,7 +104,7 @@ describe("while the API is asleep", () => {
   it("answers from the recording after a short wait and turns live when the server is up", async () => {
     let wakeUp;
     const s = await site((path) =>
-      path === "/health/ready" ? new Promise((resolve) => (wakeUp = () => resolve(json({})))) : Promise.resolve(json(["live"])));
+      path === "/health/ready" ? new Promise((resolve) => (wakeUp = () => resolve(READY))) : Promise.resolve(json(["live"])));
     const answer = s.getMarket("AAPL");
     await vi.advanceTimersByTimeAsync(2600);
     expect(await answer).toEqual(DAY.AAPL);

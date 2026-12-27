@@ -40,6 +40,7 @@ export default function AppRouter() {
         <Route path="leaderboard" element={<PageSuspense><LeaderboardPage /></PageSuspense>} />
         <Route path="ablation" element={<PageSuspense><AblationPage /></PageSuspense>} />
         <Route path="portfolio" element={<PageSuspense><PortfolioPage /></PageSuspense>} />
+        <Route path="*" element={<Navigate to="/screener" replace />} />
       </Route>
     </Routes>
   );

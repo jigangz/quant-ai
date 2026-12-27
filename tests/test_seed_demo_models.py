@@ -8,8 +8,8 @@ import sqlite3
 import pytest
 from sqlalchemy import create_engine, text
 
-from app.db.model_registry import ModelRecord
-from scripts.seed_demo_models import COLUMNS, publish
+from app.db.model_registry import ModelRecord, TrainingRunRecord
+from scripts.seed_demo_models import publish
 
 for kind in (list, tuple):
     sqlite3.register_adapter(kind, json.dumps)  # Postgres has arrays
@@ -19,7 +19,8 @@ for kind in (list, tuple):
 def live(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'live.db'}")
     with engine.begin() as con:
-        con.execute(text(f"create table model_registry ({', '.join(COLUMNS)}, is_promoted boolean default false)"))
+        con.execute(text(f"create table model_registry ({', '.join(ModelRecord.model_fields)}, is_promoted boolean default false)"))
+        con.execute(text(f"create table training_runs ({', '.join(TrainingRunRecord.model_fields)})"))
         con.execute(text("create table model_artifacts (model_id text primary key, blob blob not null)"))
         for name, label_type, promoted in (("old", "direction", True), ("ranking", "xs_strong", False)):
             con.execute(text("insert into model_registry (id, label_type, status, is_promoted) values (:i, :l, 'active', :p)"),
@@ -39,11 +40,13 @@ def _rows(engine) -> dict[str, tuple]:
 
 def test_new_models_take_the_place_of_the_old_ones_of_their_kind(live):
     models = [_model("up", "direction"), _model("vol", "volatility")]
-    assert publish(live, models, {"up": b"1", "vol": b"2"}, promoted="up") == 1
+    run = TrainingRunRecord(model_id="up", tickers=["AAPL"], model_type="xgboost", feature_groups=["momentum"], metrics={"test_auc": 0.5})
+    assert publish(live, models, {"up": b"1", "vol": b"2"}, promoted="up", runs=[run.model_dump(mode="json")]) == 1
     assert _rows(live) == {"old": ("archived", False), "ranking": ("active", False), "up": ("active", True), "vol": ("active", False)}
     with live.connect() as con:
         assert dict(con.execute(text("select model_id, blob from model_artifacts")).all()) == {"up": b"1", "vol": b"2"}
         assert "someone" not in str(con.execute(text("select * from model_registry")).all())
+        assert con.execute(text("select model_id, metrics from training_runs")).all() == [("up", '{"test_auc": 0.5}')]
 
 
 def test_nothing_changes_when_a_model_cannot_be_stored(live):

@@ -149,7 +149,7 @@ Full OpenAPI docs: [https://quant-ai-qzrg.onrender.com/docs](https://quant-ai-qz
 | Frontend state | TanStack Query v5 (server state) + Zustand (WebSocket live store) |
 | Frontend forms | react-hook-form + zod |
 | Frontend fonts | Geist + Geist Mono (@font-face woff2) |
-| Frontend tests | Vitest + @testing-library/react (129 tests: pages, features, api hooks, and every page rendered from recorded API answers) |
+| Frontend tests | Vitest + @testing-library/react (132 tests: pages, features, api hooks, and every page rendered from recorded API answers) |
 | Container | Docker (multi-stage, separate api + consumer images) |
 | Orchestration | Kubernetes (manifests in `k8s/`) + Horizontal Pod Autoscaler |
 | CI | GitHub Actions (unit + contract + frontend test + docker build + post-deploy health check + keep-alive cron) |
@@ -307,10 +307,10 @@ python -m scripts.seed_demo_models                             # retrain the sit
 ## Testing
 
 ```bash
-# Backend — 593 tests (unit + integration + contract)
+# Backend — 594 tests (unit + integration + contract)
 pytest tests/
 
-# Frontend — 129 tests
+# Frontend — 132 tests
 cd quant-ai-ui && npx vitest run
 
 # Ruff lint
@@ -378,7 +378,7 @@ quant-ai/
 ├── observability/            # Prometheus + Grafana configs + dashboard
 ├── docs/                     # Architecture + specs + implementation plans
 ├── scripts/                  # Helper scripts
-├── tests/                    # 593 backend tests (unit + integration + contract)
+├── tests/                    # 594 backend tests (unit + integration + contract)
 ├── docker-compose.yml        # Full local stack
 ├── Dockerfile                # Multi-stage API image
 ├── Dockerfile.consumer       # Events consumer image

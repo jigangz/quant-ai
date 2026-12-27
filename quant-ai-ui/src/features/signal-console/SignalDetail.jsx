@@ -31,7 +31,7 @@ export default function SignalDetail({ selection }) {
       <div className={`${PANEL} space-y-2`}>
         {heading}
         <div className="text-sm text-warn">
-          The strategy is silent at the latest close: {resp.reason || "did not trigger"}
+          The strategy is silent at the latest close, so there is no signal to score.
         </div>
       </div>
     );

@@ -52,6 +52,7 @@ class MetaLabelTrainRequest(BaseModel):
     search_mode: Literal["default", "optuna"] = "default"
     lookback_days: int = Field(default=730, ge=60)
     feature_group: str | list[str] = "ta_basic"
+    keep: bool = True  # False: only the cross-validated scores, no model
 
 
 # ---- External dependencies, wrapped for monkeypatchability ----
@@ -299,12 +300,7 @@ def train_meta_label_model(req: MetaLabelTrainRequest) -> dict[str, Any]:
             "folds_used": folds_used,
         }
 
-    # 8. Final fit on ALL events
-    final_model = _fit_meta_model(
-        X, y, req.model_type, req.ensemble_mode, req.search_mode
-    )
-
-    # 9. Register
+    # 8. Final fit on ALL events, and register
     barrier_cfg = {
         "tp_k": req.tp_k, "sl_k": req.sl_k,
         "timeout_days": req.timeout_days, "vol_source": req.vol_source,
@@ -319,10 +315,10 @@ def train_meta_label_model(req: MetaLabelTrainRequest) -> dict[str, Any]:
         class_balance=class_balance,
         cv_metrics=cv_metrics,
         feature_cols=feature_cols,
-        model=final_model,
+        model=_fit_meta_model(X, y, req.model_type, req.ensemble_mode, req.search_mode),
         p1_vol_model_id=None,
         model_type=req.model_type,
-    )
+    ) if req.keep else None
 
     return {
         "success": True,

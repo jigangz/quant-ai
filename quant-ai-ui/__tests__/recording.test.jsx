@@ -47,8 +47,8 @@ describe("the site while the API is asleep", () => {
     for (const model of models) expect(model.feature_groups).toEqual(FEATURES[target]);
   });
 
-  it("screener", async () => {
-    visit("/screener");
+  it.each(["/screener", "/", "/no-such-page"])("screener, at %s", async (path) => {
+    visit(path);
     expect(await screen.findByText(`$${close("NVDA")}`)).toBeInTheDocument();
     expect(screen.getAllByRole("row")).toHaveLength(11);
     await expectComplete();

@@ -228,6 +228,25 @@ def test_ablation_groups_change_the_columns():
     assert (response.status_code, response.json()["detail"]) == (400, "unknown_feature_set:sentiment")
 
 
+def test_an_ablation_leaves_no_models_behind(register, monkeypatch, tmp_path):
+    """They are only measured; kept, they would show up in the leaderboard and the signal console."""
+    from app.core.settings import settings
+
+    prices = _prices(700)
+    provider = type("P", (), {"fetch": lambda self, *a, **k: prices.copy()})()
+    monkeypatch.setattr("app.ml.dataset.builder.get_market_provider", lambda *a, **k: provider)
+    monkeypatch.setattr("app.services.meta_label_service._fetch_ohlc", lambda *a: prices.drop(columns="ticker"))
+    monkeypatch.setattr(settings, "STORAGE_LOCAL_PATH", str(tmp_path / "kept"))
+    ask = {"ticker": "AAPL", "targets": ["direction", "volatility", "meta_label"],
+           "feature_sets": [{"name": "a", "groups": ["ta_basic"]}, {"name": "b", "groups": ["ta_basic", "momentum"]}]}
+    matrix = client.post("/api/ablation/run", json=ask).json()["matrix"]
+    measured = {target: [cell.get(name) for cell in matrix[target].values()] for target, name in
+                (("direction", "auc"), ("volatility", "qlike"), ("meta_label", "auc_mean"))}
+    assert all(isinstance(v, float) for values in measured.values() for v in values), matrix
+    assert client.get("/models?status=active&limit=50").json()["models"] == []
+    assert [p for p in (tmp_path / "kept").rglob("*") if p.is_file()] == []
+
+
 def test_technical_signals_come_from_the_models_features(register):
     body = client.post("/agents/technical", json={"ticker": "AAPL", "model_id": register("xgboost")}).json()
     assert [s["indicator"] for s in body["signals"]] == ["RSI", "MACD"]  # FEATURES has rsi_14 and macd, no moving averages

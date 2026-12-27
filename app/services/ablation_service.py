@@ -3,7 +3,8 @@ Ablation Service — V4 P5 FE-ENH-4
 
 Trains 6 models (3 targets × 2 feature sets) using existing training
 infrastructure and returns a delta matrix. Default params for fair
-comparison — Optuna would obscure feature contribution.
+comparison — Optuna would obscure feature contribution. The models
+are only measured, not kept: they would show up in the leaderboard.
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ def _train_direction_or_vol(ticker, label_type, feature_groups, horizon_days, mo
         label_type=label_type,
         model_type=model_type,
         search_mode="none",  # NO Optuna — fair comparison
-        save_model=True,
+        save_model=False,
     )
     return _train_target(req)
 
@@ -57,6 +58,7 @@ def _train_meta(ticker, feature_groups, horizon_days, model_type):
         model_type=model_type,
         lookback_days=730,
         feature_group=feature_groups,  # str | list[str] after P5 extension
+        keep=False,
     )
     return train_meta_label_model(req)
 
@@ -94,12 +96,6 @@ def _extract_metrics(target: str, result) -> dict[str, float | None]:
     return {}
 
 
-def _model_id(target: str, result) -> str:
-    if target == "meta_label":
-        return result.get("model_id", "?") if isinstance(result, dict) else "?"
-    return getattr(result, "model_id", "?")
-
-
 def run_ablation(
     *,
     ticker: str,
@@ -126,12 +122,10 @@ def run_ablation(
                     res = _train_direction_or_vol(
                         ticker, target, fs["groups"], horizon_days, model_type
                     )
-                metrics = _extract_metrics(target, res)
-                cell = {"model_id": _model_id(target, res), **metrics}
-                matrix[target][fs["name"]] = cell
+                matrix[target][fs["name"]] = _extract_metrics(target, res)
             except Exception as e:
                 logger.warning("ablation cell %s × %s failed: %s", target, fs["name"], e)
-                matrix[target][fs["name"]] = {"error": str(e), "model_id": None}
+                matrix[target][fs["name"]] = {"error": str(e)}
 
     # Compute deltas relative to feature_sets[0]
     baseline_name = feature_sets[0]["name"]

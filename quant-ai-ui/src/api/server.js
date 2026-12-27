@@ -24,7 +24,7 @@ async function ready() {
     const res = await fetch(`${BASE}/health/ready`, { signal: stop.signal });
     if (!res.ok) return false;
     const { prices_until } = await res.json();
-    const behind = Boolean(prices_until) && prices_until < RECORDED;
+    const behind = !(prices_until >= RECORDED); // also without any prices
     useServer.setState({ behind });
     return !behind;
   } catch {
