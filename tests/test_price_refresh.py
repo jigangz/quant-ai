@@ -100,16 +100,22 @@ def refresh(prices, monkeypatch):
     return run
 
 
-def test_refresh_adds_the_missing_days_of_every_stock_that_still_trades(prices, refresh):
+def test_refresh_adds_the_new_days(prices, refresh):
     prices("AAPL", {"2026-06-01": 100.0, "2026-12-22": 110.0})
-    prices("MSFT", {"2026-06-01": 200.0, "2026-12-22": 210.0})
-    prices("GONE", {"2026-06-01": 50.0})
-    asked = {"AAPL": {"2026-06-01": 100.0, "2026-12-22": 110.0, "2026-12-24": 111.0},
-             "MSFT": {"2026-06-01": 200.0, "2026-12-22": 210.0, "2026-12-24": 211.0},
-             "GONE": {"2026-12-24": 1.0}}  # a new owner of the same letters
-    assert refresh(asked) == 0
-    assert closes("AAPL") == asked["AAPL"] and closes("MSFT") == asked["MSFT"]
+    prices("GONE", {"2026-06-01": 50.0})  # stopped trading: nothing new to add
+    now = {"2026-06-01": 100.0, "2026-12-22": 110.0, "2026-12-24": 111.0}
+    assert refresh({"AAPL": now}) == 0
+    assert closes("AAPL") == now
     assert closes("GONE") == {"2026-06-01": 50.0}
+
+
+def test_refresh_leaves_no_hole_after_a_long_break(prices, refresh):
+    """Also when only a part of the stocks was refreshed the last time."""
+    prices("AAPL", {"2026-06-01": 100.0, "2026-12-24": 111.0})
+    prices("MSFT", {"2026-06-01": 200.0, "2026-06-11": 201.0})
+    now = {"2026-06-01": 200.0, "2026-06-11": 201.0, "2026-09-01": 205.0, "2026-12-24": 211.0}
+    assert refresh({"AAPL": {"2026-06-01": 100.0, "2026-12-24": 111.0}, "MSFT": now}) == 0
+    assert closes("MSFT") == now
 
 
 def test_refresh_loads_a_stock_whole_after_a_split(prices, refresh):

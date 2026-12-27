@@ -13,8 +13,8 @@ training has the dropped tickers too — survivorship-bias fix. Idempotent
 (ON CONFLICT DO UPDATE).
 
 yfinance adjusts old prices for every dividend and split, so new days do not
-always fit the stored ones. A stock whose stored closes no longer match is
-loaded again from its first stored day.
+always fit the stored ones. A stock whose stored closes no longer match, or
+with days missing in between, is loaded again from the first stored day.
 """
 
 from __future__ import annotations
@@ -42,9 +42,7 @@ def resolve_universe(name: str, since: str, limit: int | None) -> list[str]:
     if name == "stored":
         from app.db.prices_repo import stored_days
 
-        last = {t: days[1] for t, days in stored_days().items()}
-        still_traded = max(last.values()) - timedelta(days=30)
-        tickers = sorted(t for t, day in last.items() if day >= still_traded)
+        tickers = sorted(stored_days())
     elif name == "sp500":
         from app.data.universe import backfill_universe
 
@@ -97,12 +95,14 @@ def _rows_for(df: pd.DataFrame, ticker: str, multi: bool) -> list[dict]:
     return rows
 
 
-def no_longer_match(stored: pd.DataFrame | None, fresh: list[dict]) -> bool:
-    """True when the provider has adjusted closes that are stored (a dividend, a split, or a day that was not over yet)."""
-    if stored is None:
+def continues(last: date | None, stored: pd.DataFrame | None, fresh: list[dict]) -> bool:
+    """Whether the new days simply follow the stored ones: no day is missing in between and no stored close has changed."""
+    if last is None or not fresh:
+        return True
+    if str(last) < fresh[0]["date"] or stored is None:
         return False
     old = {str(day)[:10]: close for day, close in zip(stored["date"], stored["close"])}
-    return any(abs(r["close"] / old[r["date"]] - 1) > 1e-4 for r in fresh if old.get(r["date"]))
+    return all(abs(r["close"] / old[r["date"]] - 1) < 1e-4 for r in fresh if old.get(r["date"]))
 
 
 def main() -> int:
@@ -129,7 +129,8 @@ def main() -> int:
     tickers = resolve_universe(args.universe, since=start.isoformat(), limit=args.limit)
     logger.info(f"Universe '{args.universe}': {len(tickers)} tickers, {start} → {end}")
 
-    first = min((days[0] for days in stored_days().values()), default=start)
+    known = stored_days()
+    first = min((days[0] for days in known.values()), default=start)
     total_rows = 0
     ok = 0
     failed: list[str] = []
@@ -141,12 +142,12 @@ def main() -> int:
             logger.warning(f"  batch failed entirely: {batch}")
             failed.extend(batch)
             continue
-        stored = get_prices_batch(batch, since_days=args.days)
-        adjusted = [t for t in batch if no_longer_match(stored.get(t), loaded[t])] if start > first else []
-        if adjusted:
-            logger.info(f"  adjusted since they were stored, loading them whole: {adjusted}")
-            whole = load(adjusted, first)
-            loaded |= {t: whole.get(t, []) for t in adjusted}  # rather nothing new than a break in the series
+        stored = get_prices_batch(batch, since_days=args.days) if start > first else {}
+        broken = [t for t in batch if start > first and not continues(known.get(t, (None, None))[1], stored.get(t), loaded[t])]
+        if broken:
+            logger.info(f"  adjusted or with days missing, loading them whole: {broken}")
+            whole = load(broken, first)
+            loaded |= {t: whole.get(t, []) for t in broken}  # rather nothing new than a break in the series
         for t in batch:
             rows = loaded[t]
             if not rows:
