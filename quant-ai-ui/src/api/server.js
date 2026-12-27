@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { as_of as RECORDED } from "./snapshot-date.json";
 
 export const BASE = import.meta.env.VITE_API_BASE || "http://localhost:8000";
 
@@ -8,18 +9,24 @@ const TRIES = 3;
 
 /**
  * Where the numbers on the page come from. One mode for the whole site, so live and recorded data never mix:
- * "checking" until the first answer, "live" when the API and its database answer, "recorded" when they do not.
+ * "checking" until the first answer, "live" when the API and its database answer, "recorded" when they do not
+ * or when the prices in the database are older than the recording (`behind`).
  */
-export const useServer = create(() => ({ mode: "checking", asOf: null }));
+export const useServer = create(() => ({ mode: "checking", asOf: null, behind: false }));
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** True when the API and its database answer. */
+/** True when the API and its database answer, with prices that are not older than the recording. */
 async function ready() {
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), TRY_MS);
   try {
-    return (await fetch(`${BASE}/health/ready`, { signal: stop.signal })).ok;
+    const res = await fetch(`${BASE}/health/ready`, { signal: stop.signal });
+    if (!res.ok) return false;
+    const { prices_until } = await res.json();
+    const behind = Boolean(prices_until) && prices_until < RECORDED;
+    useServer.setState({ behind });
+    return !behind;
   } catch {
     return false;
   } finally {

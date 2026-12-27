@@ -80,6 +80,25 @@ describe("while the API answers", () => {
   });
 });
 
+describe("while the API has old prices", () => {
+  const until = (day) => async (path) => json(path === "/health/ready" ? { status: "ready", prices_until: day } : ["live"]);
+
+  it("shows the recording as long as that is the newer one", async () => {
+    const s = await site(until("2020-01-02"));
+    const answer = s.getMarket("AAPL");
+    await vi.advanceTimersByTimeAsync(2600);
+    expect(await answer).toEqual(DAY.AAPL);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(s.mode()).toBe("recorded");
+  });
+
+  it("shows live prices of the same day or newer", async () => {
+    const s = await site(until("2999-01-02"));
+    expect(await s.getMarket("AAPL")).toEqual(["live"]);
+    expect(s.mode()).toBe("live");
+  });
+});
+
 describe("while the API is asleep", () => {
   it("answers from the recording after a short wait and turns live when the server is up", async () => {
     let wakeUp;

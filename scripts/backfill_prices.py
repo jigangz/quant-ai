@@ -1,6 +1,7 @@
-"""Backfill daily OHLCV from yfinance into Supabase.
+"""Load daily OHLCV from yfinance into the database, or bring the stored prices up to date.
 
 Usage:
+    python -m scripts.backfill_prices --universe stored --days 10      # the regular refresh: every stock already stored
     python -m scripts.backfill_prices                      # legacy 10-ticker list
     python -m scripts.backfill_prices --universe sp500     # full S&P 500 (point-in-time backfill set + semis)
     python -m scripts.backfill_prices --universe sp500 --limit 120   # first 120 (MVP)
@@ -9,7 +10,11 @@ V5: batch-downloads via yf.download (fewer rate-limit hits than per-ticker
 loops), retries with backoff, and pulls the *point-in-time backfill universe*
 (current S&P 500 + names removed since the start date) so cross-sectional
 training has the dropped tickers too — survivorship-bias fix. Idempotent
-(ON CONFLICT DO NOTHING).
+(ON CONFLICT DO UPDATE).
+
+yfinance adjusts old prices for every dividend and split, so new days do not
+always fit the stored ones. A stock whose stored closes no longer match is
+loaded again from its first stored day.
 """
 
 from __future__ import annotations
@@ -34,7 +39,13 @@ EXTRA_TICKERS = ["ASML", "TSM", "LITE"]
 
 
 def resolve_universe(name: str, since: str, limit: int | None) -> list[str]:
-    if name == "sp500":
+    if name == "stored":
+        from app.db.prices_repo import stored_days
+
+        last = {t: days[1] for t, days in stored_days().items()}
+        still_traded = max(last.values()) - timedelta(days=30)
+        tickers = sorted(t for t, day in last.items() if day >= still_traded)
+    elif name == "sp500":
         from app.data.universe import backfill_universe
 
         tickers = backfill_universe(since)
@@ -86,9 +97,17 @@ def _rows_for(df: pd.DataFrame, ticker: str, multi: bool) -> list[dict]:
     return rows
 
 
+def no_longer_match(stored: pd.DataFrame | None, fresh: list[dict]) -> bool:
+    """True when the provider has adjusted closes that are stored (a dividend, a split, or a day that was not over yet)."""
+    if stored is None:
+        return False
+    old = {str(day)[:10]: close for day, close in zip(stored["date"], stored["close"])}
+    return any(abs(r["close"] / old[r["date"]] - 1) > 1e-4 for r in fresh if old.get(r["date"]))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--universe", default="default", choices=["default", "sp500"])
+    ap.add_argument("--universe", default="default", choices=["default", "sp500", "stored"])
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--days", type=int, default=730)
     ap.add_argument("--batch", type=int, default=40, help="tickers per yf.download call")
@@ -99,27 +118,37 @@ def main() -> int:
     except ImportError:
         logger.error("yfinance not installed. Run: pip install yfinance")
         return 1
-    from app.db.prices_repo import upsert_prices
+    from app.db.prices_repo import get_prices_batch, stored_days, upsert_prices
+
+    def load(names: list[str], since: date) -> dict[str, list[dict]]:
+        df = _fetch_batch(names, since, end)
+        return {} if df is None else {t: _rows_for(df, t, isinstance(df.columns, pd.MultiIndex)) for t in names}
 
     end = date.today()
     start = end - timedelta(days=args.days)
     tickers = resolve_universe(args.universe, since=start.isoformat(), limit=args.limit)
     logger.info(f"Universe '{args.universe}': {len(tickers)} tickers, {start} → {end}")
 
+    first = min((days[0] for days in stored_days().values()), default=start)
     total_rows = 0
     ok = 0
     failed: list[str] = []
     for i in range(0, len(tickers), args.batch):
         batch = tickers[i : i + args.batch]
         logger.info(f"Batch {i // args.batch + 1}: {len(batch)} tickers ({batch[0]}..{batch[-1]})")
-        df = _fetch_batch(batch, start, end)
-        if df is None:
+        loaded = load(batch, start)
+        if not loaded:
             logger.warning(f"  batch failed entirely: {batch}")
             failed.extend(batch)
             continue
-        multi = isinstance(df.columns, pd.MultiIndex)
+        stored = get_prices_batch(batch, since_days=args.days)
+        adjusted = [t for t in batch if no_longer_match(stored.get(t), loaded[t])] if start > first else []
+        if adjusted:
+            logger.info(f"  adjusted since they were stored, loading them whole: {adjusted}")
+            whole = load(adjusted, first)
+            loaded |= {t: whole.get(t, []) for t in adjusted}  # rather nothing new than a break in the series
         for t in batch:
-            rows = _rows_for(df, t, multi)
+            rows = loaded[t]
             if not rows:
                 failed.append(t)
                 continue

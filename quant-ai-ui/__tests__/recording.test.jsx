@@ -9,6 +9,7 @@ import userEvent from "@testing-library/user-event";
 import App from "@/App";
 import Providers from "@/app/Providers";
 import { FEATURES } from "@/lib/features";
+import { as_of as knownDate } from "@/api/snapshot-date.json";
 
 const { as_of: asOf, responses } = JSON.parse(readFileSync("public/snapshot.json", "utf-8"));
 const close = (ticker) => responses[`GET /data/market?ticker=${ticker}&limit=260`][0].close.toFixed(2);
@@ -38,6 +39,8 @@ async function expectComplete() {
 }
 
 describe("the site while the API is asleep", () => {
+  it("knows the day of the recording before it is loaded", () => expect(knownDate).toBe(asOf));
+
   it.each(Object.keys(FEATURES))("trains new %s models on what the recorded ones learned from", (target) => {
     const models = responses["GET /models?status=active&limit=50"].models.filter((m) => m.label_type === target);
     expect(models).toHaveLength(3);

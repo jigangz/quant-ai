@@ -93,10 +93,14 @@ class RankingService:
         #    and training dropna'd exactly those rows. Excluding them here keeps the
         #    serve universe consistent with the train contract (instead of letting
         #    the pipeline's imputer silently fill them with the train median).
+        #    Skip names without a price in the last week too: they stopped trading, and their
+        #    old last day would be ranked among today's.
+        last_day = {t: pd.Timestamp(df["date"].iloc[-1]) for t, df in prices.items() if len(df)}
+        a_week_old = max(last_day.values(), default=pd.Timestamp.max) - pd.Timedelta(days=7)
         records, as_of = [], None
         for t in universe:
             df = prices.get(t)
-            if df is None or len(df) < MIN_HISTORY:
+            if df is None or len(df) < MIN_HISTORY or last_day[t] < a_week_old:
                 continue
             last = add_technical_features(df).iloc[-1]
             vals = {f: last.get(f) for f in feature_names}

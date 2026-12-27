@@ -30,6 +30,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "quant-ai-ui" / "public" / "snapshot.json"
+OUT_DATE = ROOT / "quant-ai-ui" / "src" / "api" / "snapshot-date.json"  # known before the recording is loaded
 
 RANKING = "xgboost_A_AAL_AAPL_plus524_20260613_203922"  # trained by scripts/train_and_publish_xs.py, too big to train here
 
@@ -273,6 +274,8 @@ def main() -> int:
             return 1
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(text, encoding="utf-8")
+    if args.out == OUT:
+        OUT_DATE.write_text(json.dumps({"as_of": out["as_of"]}) + "\n", encoding="utf-8")
     print(f"{len(responses)} responses as of {out['as_of']}, {args.out.stat().st_size // 1024} KB -> {args.out}")
     for line in refused:
         print("  not recorded:", line)

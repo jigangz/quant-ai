@@ -186,6 +186,17 @@ def test_rank_skips_thin_history(tmp_path, monkeypatch):
     assert out["scored"] == len(_TICKERS) - 1
 
 
+def test_rank_leaves_out_a_stock_that_stopped_trading(tmp_path, monkeypatch):
+    """Its last price is months old and must not be ranked among today's."""
+    from app.services.ranking_service import RankingService
+
+    model, prices = _train_tiny_xs(tmp_path, monkeypatch), _prices_dict()
+    prices["CC"] = prices["CC"].iloc[:-60]
+    ranked = RankingService().rank(model=model, prices=prices, universe=_TICKERS, top_n=10)
+    assert ranked["success"], ranked["error"]
+    assert {r["ticker"] for r in ranked["rankings"]} == set(_TICKERS) - {"CC"}
+
+
 def test_rank_drops_ticker_with_nan_long_window_factor(tmp_path, monkeypatch):
     """A name that clears MIN_HISTORY but is NaN in a long-window factor
     (mom_12_1 needs 252 rows) must be excluded, not median-imputed."""

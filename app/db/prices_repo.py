@@ -11,8 +11,8 @@ from app.db.engine import engine
 
 def upsert_prices(rows: List[Dict]) -> None:
     """
-    Insert OHLCV rows into prices table.
-    Ignore duplicates based on (ticker, date).
+    Insert OHLCV rows into prices table, or replace the row of the same (ticker, date):
+    the provider corrects old prices for every dividend and split.
     """
     if not rows:
         return
@@ -20,12 +20,20 @@ def upsert_prices(rows: List[Dict]) -> None:
     sql = text("""
         insert into prices (ticker, date, open, high, low, close, volume)
         values (:ticker, :date, :open, :high, :low, :close, :volume)
-        on conflict (ticker, date)
-        do nothing;
+        on conflict (ticker, date) do update
+        set open = excluded.open, high = excluded.high, low = excluded.low,
+            close = excluded.close, volume = excluded.volume;
     """)
 
     with engine.begin() as conn:
         conn.execute(sql, rows)
+
+
+def stored_days() -> dict[str, tuple]:
+    """First and last stored day of every ticker."""
+    with engine.connect() as conn:
+        rows = conn.execute(text("select ticker, min(date), max(date) from prices group by ticker")).all()
+    return {ticker: (first, last) for ticker, first, last in rows}
 
 
 def get_prices(
