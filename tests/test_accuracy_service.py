@@ -131,9 +131,16 @@ def test_a_database_without_the_table_reads_as_an_empty_record(monkeypatch):
 # ---- what goes on record -----------------------------------------------------------------------------------------------
 
 
+class _AtOnce:
+    """Stands in for the background thread, which would see an empty database when that is in memory, as on GitHub."""
+
+    def submit(self, job, *args):
+        job(*args)
+
+
 @pytest.fixture
 def live(monkeypatch, tmp_path, market):
-    """The live server with one model: ask it to write a forecast down, and wait until it has."""
+    """The live server with one model: ask it to write a forecast down, then read the record."""
     from app.core.settings import settings
     from app.services import accuracy_service
 
@@ -144,10 +151,10 @@ def live(monkeypatch, tmp_path, market):
     registry.insert_model(model)
     monkeypatch.setattr("app.db.model_registry._registry_instance", registry)
     monkeypatch.setattr(settings, "ENV", "prod")
+    monkeypatch.setattr(accuracy_service, "_writer", _AtOnce())
 
     def ask(value=0.6, ticker=ticker, label_type="direction", **more):
         accuracy_service.write_down(label_type, model.id, ticker, value, 1, **more)
-        accuracy_service._writer.submit(int).result()
         return prediction_log.of_model(model.id)
 
     return ask, ticker, days
