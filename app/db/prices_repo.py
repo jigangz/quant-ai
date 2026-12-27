@@ -65,6 +65,13 @@ def get_prices(
     return list(rows)
 
 
+def _since_last_hole(df: pd.DataFrame) -> pd.DataFrame:
+    """The days after the last break of more than two weeks. A few names come back months later (a merger, a new listing);
+    returns and averages across such a hole would mean nothing."""
+    holes = pd.to_datetime(df["date"]).diff() > pd.Timedelta(days=14)
+    return df[holes.cumsum() == holes.sum()].reset_index(drop=True) if holes.any() else df
+
+
 def get_prices_batch(
     tickers: List[str],
     since_days: int = 520,
@@ -99,7 +106,7 @@ def get_prices_batch(
         grouped.setdefault(r["ticker"], []).append(dict(r))
 
     return {
-        t: pd.DataFrame(v).sort_values("date").reset_index(drop=True)
+        t: _since_last_hole(pd.DataFrame(v).sort_values("date").reset_index(drop=True))
         for t, v in grouped.items()
     }
 

@@ -120,6 +120,14 @@ def test_get_prices_batch_groups_and_sorts(monkeypatch):
     assert list(out["AA"]["close"]) == [1, 3]
 
 
+def test_get_prices_batch_starts_after_a_hole(monkeypatch):
+    from app.db import prices_repo
+
+    days = ["2026-06-10", "2026-06-11", "2026-12-21", "2026-12-22"]
+    monkeypatch.setattr(prices_repo, "engine", _FakeEngine([{"ticker": "AA", "date": d, "close": i} for i, d in enumerate(days)]))
+    assert list(prices_repo.get_prices_batch(["AA"])["AA"]["close"]) == [2, 3]
+
+
 def test_get_prices_batch_empty_inputs():
     from app.db.prices_repo import get_prices_batch
 
