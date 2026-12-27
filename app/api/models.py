@@ -13,13 +13,23 @@ DELETE /models/{id} - Soft delete model
 import logging
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
+from app.core.settings import settings
 from app.db.model_registry import ModelRecord, get_model_registry
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+def _not_on_the_public_demo() -> None:
+    """The demo has no accounts, so nobody may rename, archive or delete the models that every visitor sees."""
+    if settings.ENV == "prod":
+        raise HTTPException(status_code=403, detail="The public demo keeps its models as they are")
+
+
+OWNER_ONLY = [Depends(_not_on_the_public_demo)]
 
 
 # ===================================
@@ -217,7 +227,7 @@ def get_model(model_id: str):
 # ===================================
 # PATCH /models/{model_id}
 # ===================================
-@router.patch("/models/{model_id}", response_model=ModelRecord)
+@router.patch("/models/{model_id}", response_model=ModelRecord, dependencies=OWNER_ONLY)
 def update_model(model_id: str, request: ModelUpdateRequest):
     """
     Update model metadata.
@@ -259,33 +269,9 @@ def update_model(model_id: str, request: ModelUpdateRequest):
 
 
 # ===================================
-# DELETE /models/{model_id}
+# DELETE /models/cache
 # ===================================
-@router.delete("/models/{model_id}")
-def delete_model(model_id: str):
-    """
-    Soft delete a model (sets status to 'deleted').
-
-    The model artifacts are not removed.
-    """
-    registry = get_model_registry()
-
-    # Check model exists
-    existing = registry.get_model(model_id)
-    if not existing:
-        raise HTTPException(
-            status_code=404,
-            detail={"error": "Model not found", "model_id": model_id},
-        )
-
-    # Soft delete
-    registry.update_model(model_id, {"status": "deleted"})
-    logger.info(f"Model soft deleted: {model_id}")
-
-    return {"status": "deleted", "model_id": model_id}
-
-
-@router.delete("/models/cache")
+@router.delete("/models/cache", dependencies=OWNER_ONLY)
 def clear_cache():
     """Clear the model cache."""
     from app.services.model_cache import get_model_cache
@@ -296,7 +282,7 @@ def clear_cache():
     return {"status": "cleared"}
 
 
-@router.delete("/models/cache/{model_id}")
+@router.delete("/models/cache/{model_id}", dependencies=OWNER_ONLY)
 def invalidate_cached_model(model_id: str):
     """Remove a specific model from cache."""
     from app.services.model_cache import get_model_cache
@@ -355,7 +341,7 @@ def promote_model(model_id: str):
     )
 
 
-@router.delete("/models/promoted")
+@router.delete("/models/promoted", dependencies=OWNER_ONLY)
 def demote_model():
     """Remove the current production model promotion."""
     from app.services.model_cache import get_model_cache
@@ -367,3 +353,30 @@ def demote_model():
     logger.info(f"Model demoted: {old_id}")
     
     return {"status": "demoted", "previous_id": old_id}
+
+
+# ===================================
+# DELETE /models/{model_id}: after /models/cache and /models/promoted, which it would match too
+# ===================================
+@router.delete("/models/{model_id}", dependencies=OWNER_ONLY)
+def delete_model(model_id: str):
+    """
+    Soft delete a model (sets status to 'deleted').
+
+    The model artifacts are not removed.
+    """
+    registry = get_model_registry()
+
+    # Check model exists
+    existing = registry.get_model(model_id)
+    if not existing:
+        raise HTTPException(
+            status_code=404,
+            detail={"error": "Model not found", "model_id": model_id},
+        )
+
+    # Soft delete
+    registry.update_model(model_id, {"status": "deleted"})
+    logger.info(f"Model soft deleted: {model_id}")
+
+    return {"status": "deleted", "model_id": model_id}

@@ -106,7 +106,7 @@ Frontend stack: **React 19 + Vite + Tailwind v3 + shadcn/ui** (Radix primitives)
 
 ---
 
-## Backend API surface (~59 endpoints)
+## Backend API surface (70 endpoints)
 
 | Category | Representative endpoints |
 |----------|-------------------------|
@@ -307,7 +307,7 @@ python -m scripts.seed_demo_models                             # retrain the sit
 ## Testing
 
 ```bash
-# Backend — 595 tests (unit + integration + contract)
+# Backend — 596 tests (unit + integration + contract)
 pytest tests/
 
 # Frontend — 133 tests
@@ -378,7 +378,7 @@ quant-ai/
 ├── observability/            # Prometheus + Grafana configs + dashboard
 ├── docs/                     # Architecture + specs + implementation plans
 ├── scripts/                  # Helper scripts
-├── tests/                    # 595 backend tests (unit + integration + contract)
+├── tests/                    # 596 backend tests (unit + integration + contract)
 ├── docker-compose.yml        # Full local stack
 ├── Dockerfile                # Multi-stage API image
 ├── Dockerfile.consumer       # Events consumer image

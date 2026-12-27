@@ -284,6 +284,20 @@ def test_relative_features_are_said_in_words():
     }
 
 
+def test_visitors_cannot_change_the_models_of_the_public_demo(register, monkeypatch):
+    from app.core.settings import settings
+
+    model_id = register("xgboost")
+    changes = [("PATCH", f"/models/{model_id}", {"name": "mine"}), ("DELETE", "/models/promoted", None),
+               ("DELETE", "/models/cache", None), ("DELETE", f"/models/{model_id}", None)]
+    monkeypatch.setattr(settings, "ENV", "prod")
+    assert {client.request(method, path, json=body).status_code for method, path, body in changes} == {403}
+    assert client.get(f"/models/{model_id}").json()["status"] == "active"
+    monkeypatch.setattr(settings, "ENV", "dev")
+    assert [client.request(method, path, json=body).status_code for method, path, body in changes] == [200] * 4
+    assert client.get(f"/models/{model_id}").json()["status"] == "deleted"
+
+
 def test_only_a_direction_model_can_be_promoted(register):
     direction, volatility = register("xgboost"), register("xgboost", "volatility")
     assert client.post(f"/models/{volatility}/promote").status_code == 400
