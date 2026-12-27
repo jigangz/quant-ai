@@ -59,6 +59,8 @@ def _create_db_tables():
 def _reset_singletons():
     """Reset global singletons between tests to prevent state leakage."""
     yield
+    import app.services.daily_answers
+    app.services.daily_answers._made.clear()
     # Reset infra singletons
     try:
         import app.infra.queue as q

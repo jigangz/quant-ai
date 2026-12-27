@@ -95,9 +95,11 @@ def refresh(prices, monkeypatch):
             if closes(t)})
         monkeypatch.setattr(prices_repo, "get_prices_batch", stored)
         monkeypatch.setattr("scripts.build_demo_snapshot.SITE", ["AAPL", "NEW"])
+        monkeypatch.setattr(backfill_prices, "store_daily_answers", lambda: run.stored_until.append(max(closes("AAPL"))))
         monkeypatch.setattr("sys.argv", ["backfill_prices", "--universe", "live", "--days", "5"])
         return backfill_prices.main()
 
+    run.stored_until = []
     return run
 
 
@@ -108,6 +110,7 @@ def test_refresh_adds_the_new_days(prices, refresh):
     assert refresh({"AAPL": now}) == 0
     assert closes("AAPL") == now
     assert closes("GONE") == {"2026-06-01": 50.0}
+    assert refresh.stored_until == ["2026-12-24"]  # the ranking is made after the prices are in
 
 
 def test_refresh_leaves_no_hole_after_a_long_break(prices, refresh):

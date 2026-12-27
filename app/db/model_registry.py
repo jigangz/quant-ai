@@ -252,17 +252,12 @@ class SupabaseModelRegistry:
         self.client = client
         self.models_table = "model_registry"
         self.runs_table = "training_runs"
-        self._engine = None  # lazy DATABASE_URL engine for bytea + promotion
 
     def _direct(self):
-        """Lazy SQLAlchemy engine on DATABASE_URL. postgrest handles bytea
-        poorly, so artifact blobs + the promotion flag use a direct connection
-        (same Supabase Postgres, just not over REST)."""
-        if self._engine is None:
-            from sqlalchemy import create_engine
-            from app.core.settings import settings
-            self._engine = create_engine(settings.DATABASE_URL, pool_pre_ping=True)
-        return self._engine
+        """The app's own connection. postgrest handles bytea poorly, so artifact
+        blobs + the promotion flag do not go over REST (same Supabase Postgres)."""
+        from app.db.engine import get_engine
+        return get_engine()
 
     def insert_model(self, record: ModelRecord) -> ModelRecord:
         data = record.model_dump(mode="json")

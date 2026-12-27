@@ -298,6 +298,7 @@ python -m scripts.seed_demo_models                             # retrain the sit
 | Fix | Technique | Impact |
 |-----|-----------|--------|
 | Cold start | `.github/workflows/keepalive.yml` pings the backend every 10 minutes; if it sleeps anyway, recorded answers after 2.5 s (`src/api/server.js`) | no spinner for a minute |
+| Ranking 500 stocks | made by the job that loads the day's prices and stored (`app/services/daily_answers.py`); the API only reads it | 73 s on the free server → one query |
 | First-screen JS | `React.lazy()` + `<Suspense>` per page | every page loads only its own code |
 | Screener payload | 30 daily bars per ticker instead of the whole history | 500KB → about 35KB per screener load |
 
@@ -306,7 +307,7 @@ python -m scripts.seed_demo_models                             # retrain the sit
 ## Testing
 
 ```bash
-# Backend — 587 tests (unit + integration + contract)
+# Backend — 593 tests (unit + integration + contract)
 pytest tests/
 
 # Frontend — 129 tests
@@ -377,7 +378,7 @@ quant-ai/
 ├── observability/            # Prometheus + Grafana configs + dashboard
 ├── docs/                     # Architecture + specs + implementation plans
 ├── scripts/                  # Helper scripts
-├── tests/                    # 587 backend tests (unit + integration + contract)
+├── tests/                    # 593 backend tests (unit + integration + contract)
 ├── docker-compose.yml        # Full local stack
 ├── Dockerfile                # Multi-stage API image
 ├── Dockerfile.consumer       # Events consumer image

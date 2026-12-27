@@ -1,7 +1,7 @@
 import { BASE, decide, fallBack, useServer } from "./server";
 import { recorded } from "./snapshot";
 
-const SLOW_MS = 25_000;
+const SLOW_MS = 8_000; // the free server has a tenth of a CPU, and the recording is at hand
 const ASLEEP =
   "The live server is asleep right now (free tier), and this is not part of the recorded demo. It is being woken up in the background, so try again in a minute.";
 

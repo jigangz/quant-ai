@@ -15,6 +15,9 @@ training has the dropped tickers too — survivorship-bias fix. Idempotent
 yfinance adjusts old prices for every dividend and split, so new days do not
 always fit the stored ones. A stock that is new, whose stored closes no longer
 match, or with days missing in between, is loaded from the first stored day on.
+
+After a refresh of the live prices the two answers about the whole universe are
+made too, because the free server is too slow for them (app/services/daily_answers.py).
 """
 
 from __future__ import annotations
@@ -106,6 +109,32 @@ def continues(last: date | None, stored: pd.DataFrame | None, fresh: list[dict])
     return all(abs(r["close"] / old[r["date"]] - 1) < 1e-4 for r in fresh if old.get(r["date"]))
 
 
+def store_daily_answers() -> None:
+    """The ranking and its back-test from the new prices, by the ranking model the site uses."""
+    from sqlalchemy import text
+
+    from app.db.engine import engine
+    from app.db.prices_repo import get_prices_batch
+    from app.ml.models import ModelFactory
+    from app.services import daily_answers
+    from app.services.ranking_service import RankingService, backtest_ranking
+
+    with engine.connect() as con:
+        model_id, kind, blob = con.execute(text(
+            "select m.id, m.model_type, a.blob from model_registry m join model_artifacts a on a.model_id = m.id "
+            "where m.label_type = 'xs_strong' and m.status = 'active' order by m.created_at desc limit 1")).one()
+    model = ModelFactory._registry[kind].from_zip_bytes(bytes(blob))
+    prices = get_prices_batch(model.metadata.tickers)
+    for name, answer in {
+        "ranking": RankingService().rank(model_id=model_id, model=model, prices=prices, top_n=100),
+        "ranking_backtest": backtest_ranking(model_id=model_id, model=model, prices=prices),
+    }.items():
+        if not answer.get("success"):
+            raise RuntimeError(f"{name}: {answer.get('error')}")
+        daily_answers.store(name, answer)
+        logger.info(f"Stored {name}: until {answer.get('as_of') or answer.get('oos_end')}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--universe", default="default", choices=["default", "sp500", "live"])
@@ -163,6 +192,8 @@ def main() -> int:
     logger.info(f"Done. {total_rows} rows across {ok}/{len(tickers)} tickers.")
     if failed:
         logger.info(f"No data for {len(failed)}: {failed[:15]}{'...' if len(failed) > 15 else ''}")
+    if ok and args.universe == "live":
+        store_daily_answers()
     return 0 if ok else 2
 
 

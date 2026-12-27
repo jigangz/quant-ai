@@ -66,17 +66,17 @@ def build_backtest_panel(model, prices: dict, H: int = 5, since=None):
             continue
         f = add_technical_features(df)
         f = add_xs_forward_return(f, cfg)  # adds future_price/future_return (+ provisional label)
-        f = f.dropna(subset=["future_return"]).copy()
-        f["ticker"] = ticker
-        frames.append(f)
+        f = f.dropna(subset=["future_return"])
+        f["date"] = pd.to_datetime(f["date"])
+        if cutoff is not None:
+            f = f[f["date"] > pd.Timestamp(cutoff)]
+        # Only what the backtest reads: all indicators of all days need more memory than the free server has.
+        frames.append(f[["date", *factor_cols, "future_return"]].assign(ticker=ticker))
 
     if not frames:
         return pd.DataFrame(), factor_cols
 
     panel = pd.concat(frames, ignore_index=True)
-    panel["date"] = pd.to_datetime(panel["date"])
-    if cutoff is not None:
-        panel = panel[panel["date"] > pd.Timestamp(cutoff)]
     if panel.empty:
         return panel, factor_cols
 

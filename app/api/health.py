@@ -41,18 +41,13 @@ def health_ready():
     """
     from fastapi import HTTPException
     from sqlalchemy import text
-    from sqlalchemy.exc import DBAPIError
 
     from app.db.engine import get_engine
+    from app.db.prices_repo import newest_day
 
     try:
         with get_engine().connect() as conn:
             conn.execute(text("SELECT 1"))
     except Exception:
         raise HTTPException(status_code=503, detail="database unreachable")
-    try:
-        with get_engine().connect() as conn:
-            newest = conn.execute(text("select max(date) from prices where ticker = 'AAPL'")).scalar()
-    except DBAPIError:  # a database without prices
-        newest = None
-    return {"status": "ready", "prices_until": str(newest) if newest else None}
+    return {"status": "ready", "prices_until": newest_day()}

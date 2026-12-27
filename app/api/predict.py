@@ -8,25 +8,15 @@ POST /predict               - JSON-based direction prediction with model selecti
 POST /predict/volatility    - [V4 P2] Forward-looking realized volatility (regression)
 """
 
-import threading
-from datetime import date
-
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 
+from app.services import daily_answers
 from app.services.predict_service import predict
 from app.services.ranking_service import RankingService
 from app.services.volatility_predict_service import predict_volatility
 
 router = APIRouter()
-
-# Daily cache for the (expensive) full-universe ranking — keyed by
-# (model_id, today). The board only changes once per close. Guarded by a lock
-# so concurrent first-requests (FastAPI runs sync routes in a threadpool) don't
-# both recompute; stale-day entries are pruned rather than clearing everything,
-# so distinct model_ids coexist.
-_RANKING_CACHE: dict = {}
-_RANKING_LOCK = threading.Lock()
 
 
 # ===================================
@@ -142,28 +132,16 @@ def predict_ranking_api(
     """Cross-sectional Top-N strength ranking (V5 Phase D).
 
     Scores the whole universe as of the latest close with the xs_strong model
-    (per-date normalized, sorted by strength score), returns the Top-N. Result
-    is cached per (model_id, day) since the board only moves once per close.
+    (per-date normalized, sorted by strength score), returns the Top-N. The board
+    only moves once per close, so it is made once a day: app/services/daily_answers.py.
 
     Returns:
         { success, model_id, as_of, universe_size, scored, top_n, rankings:[
           {rank, ticker, score, percentile} ], score_semantics }
     """
-    today = date.today().isoformat()
-    key = (model_id, today)
-    full = _RANKING_CACHE.get(key)
-    if full is None or not full.get("success"):
-        with _RANKING_LOCK:
-            full = _RANKING_CACHE.get(key)  # re-check: another thread may have filled it
-            if full is None or not full.get("success"):
-                # Compute a deep ranking once, then slice per request.
-                full = RankingService().rank(model_id=model_id, top_n=100)
-                if full.get("success"):
-                    # Prune stale-day entries; keep distinct model_ids for today.
-                    for k in [k for k in _RANKING_CACHE if k[1] != today]:
-                        _RANKING_CACHE.pop(k, None)
-                    _RANKING_CACHE[key] = full
-
+    # A deep ranking once, then a slice per request.
+    full = daily_answers.answer("ranking", lambda: RankingService().rank(model_id=model_id, top_n=100),
+                                asked=(model_id,), usual=(None,))
     out = dict(full)
     out["rankings"] = (full.get("rankings") or [])[:top_n]
     out["top_n"] = top_n

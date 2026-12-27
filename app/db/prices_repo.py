@@ -5,7 +5,7 @@ from typing import List, Dict, Optional
 
 import pandas as pd
 from sqlalchemy import text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError, OperationalError
 from app.db.engine import engine
 
 
@@ -65,6 +65,16 @@ def get_prices(
     return list(rows)
 
 
+def newest_day() -> Optional[str]:
+    """The newest stored day of the stock the site opens with; None in a database without prices."""
+    try:
+        with engine.connect() as conn:
+            day = conn.execute(text("select max(date) from prices where ticker = 'AAPL'")).scalar()
+    except DBAPIError:
+        return None
+    return str(day) if day else None
+
+
 def _since_last_hole(df: pd.DataFrame) -> pd.DataFrame:
     """The days after the last break of more than two weeks. A few names come back months later (a merger, a new listing);
     returns and averages across such a hole would mean nothing."""
@@ -76,7 +86,7 @@ def get_prices_batch(
     tickers: List[str],
     since_days: int = 520,
 ) -> Dict[str, pd.DataFrame]:
-    """Fetch recent OHLCV for many tickers in ONE query (V5 Phase D ranking).
+    """Fetch recent OHLCV for many tickers with a few queries (V5 Phase D ranking).
 
     Avoids N round-trips when scoring the whole universe. Returns a dict mapping
     each ticker to its rows as an ascending-by-date DataFrame; tickers with no
@@ -92,23 +102,18 @@ def get_prices_batch(
         where ticker = any(:tickers) and date >= :since
         order by ticker, date
     """)
+    names = [t.upper() for t in tickers]
+    out: Dict[str, pd.DataFrame] = {}
     try:
         with engine.begin() as conn:
-            rows = conn.execute(
-                sql,
-                {"tickers": [t.upper() for t in tickers], "since": since},
-            ).mappings().all()
+            # In parts: the rows of the whole universe at once do not fit into the free server's memory.
+            for i in range(0, len(names), 50):
+                rows = conn.execute(sql, {"tickers": names[i:i + 50], "since": since}).mappings().all()
+                for ticker, df in pd.DataFrame([dict(r) for r in rows]).groupby("ticker") if rows else ():
+                    out[ticker] = _since_last_hole(df.sort_values("date").reset_index(drop=True))
     except OperationalError:
         return {}
-
-    grouped: Dict[str, list] = {}
-    for r in rows:
-        grouped.setdefault(r["ticker"], []).append(dict(r))
-
-    return {
-        t: _since_last_hole(pd.DataFrame(v).sort_values("date").reset_index(drop=True))
-        for t, v in grouped.items()
-    }
+    return out
 
 
 def get_prices_df(
