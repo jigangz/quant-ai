@@ -1,7 +1,7 @@
 name: Keep Render Alive
 
-# Render free tier spins down after 15 minutes of inactivity.
-# Ping /health every 10 minutes to keep the pod warm.
+# Render free tier spins down after 15 minutes of inactivity, a free Supabase database pauses after a week without queries.
+# /health/ready asks both, every 10 minutes.
 # Cost: 0 (GitHub Actions free tier allows this easily)
 
 on:
@@ -18,8 +18,8 @@ jobs:
         run: |
           for attempt in 1 2 3; do
             echo "Attempt $attempt..."
-            STATUS=$(curl -sf -m 30 https://quant-ai-qzrg.onrender.com/health 2>/dev/null | python3 -c "import sys,json; print(json.load(sys.stdin).get('status',''))" 2>/dev/null || echo "fail")
-            if [ "$STATUS" = "ok" ]; then
+            STATUS=$(curl -sf -m 30 https://quant-ai-qzrg.onrender.com/health/ready 2>/dev/null | python3 -c "import sys,json; print(json.load(sys.stdin).get('status',''))" 2>/dev/null || echo "fail")
+            if [ "$STATUS" = "ready" ]; then
               echo "Render is healthy (attempt $attempt)"
               exit 0
             fi

@@ -10,21 +10,21 @@ Production-grade **multi-task ML platform** for financial markets: direction bas
 
 **Live:** Frontend [quant-ai-ui.vercel.app](https://quant-ai-ui.vercel.app) · Backend [quant-ai-qzrg.onrender.com](https://quant-ai-qzrg.onrender.com) · [API docs](https://quant-ai-qzrg.onrender.com/docs)
 
-> ⚠️ Research & education platform — **not investment advice**. Direction probabilities are deliberately treated as a baseline; the interesting ML is the volatility forecasting and meta-labeling stack layered on top.
+> ⚠️ Research & education platform — **not investment advice**. Direction probabilities are deliberately treated as a baseline; the interesting ML is the volatility forecasting, the meta-labeling and the cross-sectional ranking on top.
 
-**First visit?** The live demo runs on free tiers — the first API call can take ~30s while the backend wakes (the UI tells you). A 4-step tour walks you through Screener → Dashboard → Portfolio → Leaderboard on first load.
+**First visit?** The API runs on free tiers and may be asleep. The site then shows recorded answers of that same API, says which day they are from, and turns live by itself once the backend is up. A 4-step tour walks you through Screener → Dashboard → Portfolio → Leaderboard on first load.
 
 ---
 
 ## Screenshots
 
-**Dashboard** — one screen per ticker: live price + candles, AI direction prediction, volatility gauge, SHAP "why", AI-written summary.
+**Dashboard** — one screen per ticker: candles, 5-day direction forecast with its SHAP "why", volatility forecast, indicators, the models behind it and how they did on unseen data.
 ![Dashboard](docs/screenshots/dashboard.png)
 
 **Portfolio** — your whole watchlist scored in one call: bullish/neutral/bearish split + per-ticker probability.
 ![Portfolio](docs/screenshots/portfolio.png)
 
-**Leaderboard** — honest model scoreboard: active models per task with primary metric + live hit-rate from the prediction log.
+**Leaderboard** — honest model scoreboard: active models per task with their score on unseen data + live hit-rate from the prediction log.
 ![Leaderboard](docs/screenshots/leaderboard.png)
 
 ---
@@ -35,9 +35,9 @@ Production-grade **multi-task ML platform** for financial markets: direction bas
 
 1. Open the [live demo](https://quant-ai-ui.vercel.app) — a 4-step tour points the way
 2. **Screener** — market overview, pick a ticker
-3. **Dashboard** — one screen: price chart, 5-day direction probability, volatility gauge, SHAP "why", AI-written summary
+3. **Dashboard** — one screen: price chart, 5-day direction probability, volatility forecast, SHAP "why", summary in words
 4. **Portfolio** — your whole watchlist scored bullish / neutral / bearish in one call
-5. **Paper Trading** — place a virtual order; an optional meta-label gate blocks low-quality signals and sizes the position (half-Kelly)
+5. **Paper Trading** — place a virtual order at the last close; an optional meta-label gate refuses low-quality signals and sizes the position (half-Kelly). Needs the live backend
 6. **Leaderboard** — come back later: every prediction was logged, and gets scored against reality once its horizon passes
 
 **🔬 Operator — the ML loop behind it**
@@ -54,39 +54,41 @@ Production-grade **multi-task ML platform** for financial markets: direction bas
 ## What it does
 
 - **Predicts** stock direction with 6 model types (logistic, random forest, XGBoost, LightGBM, CatBoost, ensemble voting/stacking) — kept as a baseline.
-- **Forecasts realized volatility** with regression head sharing the same 6-model architecture (MAE / RMSE / MAPE / QLIKE / R²); dynamic-vol-aware barriers feed the meta-labeling stage.
+- **Forecasts realized volatility** for the next 5 days from HAR-style features (volatility of returns over a week, a month and a quarter). On ten large caps, trained 2008–2021 and scored on Feb 2024 – Dec 2026: **R² 0.28, QLIKE 0.140 against 0.173 for repeating the last 20 days**. With indicators in dollars (moving averages, ATR) the same model barely beat that naive forecast: [comparison](docs/benchmarks/relative_features.md).
 - **Scores signal reliability** (López de Prado Ch.3) — primary signal (4 rule strategies OR the direction model) → triple-barrier with vol-scaled TP/SL → meta-classifier predicts "is this signal trade-worthy?". Purged K-Fold CV with embargo (Ch.7).
-- **Ranks the cross-section** — recasts "predict up/down" as "rank relative strength": each day labels the S&P 500's top-30% forward return as the *strong* group, z-scores every factor **within that day's cross-section** (leakage-free, scaler-less — same transform at train and serve), and trains a learning-to-rank model on a Phase-B-selected factor set (28 candidates → IC + correlation de-dup → 12). Honest result on 527 names: **Rank IC ≈ 0.05 / precision@30% ≈ 0.37** — a real edge where single-stock direction has none (AUC 0.53). Survivorship-corrected point-in-time universe (reconstructed from S&P 500 change logs). `GET /predict/ranking` serves today's Top-N strength board.
-- **Backtests the selection** — `GET /backtest/ranking` runs an **out-of-sample** Top-N portfolio backtest: every 5 days (= the label horizon, so returns are non-overlapping) score the cross-section, equal-weight the top decile, hold to the next rebalance, charge **turnover-based transaction costs**, and chain the realized returns into an equity curve vs an **equal-weight-universe benchmark** (isolates *selection* skill). On the model's held-out test split the top-decile selection beat the benchmark net of costs — but the window is short (~16 rebalances), so the `/ranking` page's equity card ships with a "directional read, **not a robust Sharpe**" disclaimer. (OOS boundary = the persisted `test_start_date`, i.e. after fit *and* tuning — leak-free even for a hyperparameter-searched model.)
-- **Gates Paper Trading orders** — opt-in meta-score threshold + half-Kelly sizing before any order is placed.
+- **Ranks the cross-section** — recasts "predict up/down" as "rank relative strength": each day labels the S&P 500's top-30% forward return as the *strong* group, z-scores every factor **within that day's cross-section** (leakage-free, scaler-less — same transform at train and serve), and trains a learning-to-rank model on a Phase-B-selected factor set (28 candidates → IC + correlation de-dup → 12). Honest result on 527 names: **Rank IC ≈ 0.05 / precision@30% ≈ 0.37** — a real edge where single-stock direction has next to none (AUC 0.54). Survivorship-corrected point-in-time universe (reconstructed from S&P 500 change logs). `GET /predict/ranking` serves today's Top-N strength board.
+- **Backtests the selection** — `GET /backtest/ranking` runs an **out-of-sample** Top-N portfolio backtest: every 5 days (= the label horizon, so returns are non-overlapping) score the cross-section, equal-weight the top decile, hold to the next rebalance, charge **turnover-based transaction costs**, and chain the realized returns into an equity curve vs an **equal-weight-universe benchmark** (isolates *selection* skill). On days the model had not seen (Feb – Dec 2026, 44 rebalances) the top decile returned 10.9% net of costs against 9.7% for the benchmark, but with a lower Sharpe ratio (0.52 against 0.81) and a deeper drawdown (21% against 6%), so the `/ranking` page calls it a "directional read, **not a robust Sharpe**". (OOS boundary = the persisted `test_start_date`, i.e. after fit *and* tuning — leak-free even for a hyperparameter-searched model.)
+- **Gates Paper Trading orders** — opt-in meta-score threshold + half-Kelly sizing, enforced on the server before any order is placed.
 - **Tracks live accuracy** — every `/predict*` and `/api/signal-score` call writes a row to `prediction_log` (Supabase). `GET /models/{id}/accuracy` lazily resolves rows past their horizon by fetching market closes, returns 30-day hit-rate / realized R / vol MAE.
-- **Quantifies feature contribution** — `POST /api/ablation/run` trains 6 models (3 targets × 2 feature sets) with default params and returns a delta matrix. Frontend `/ablation` renders the heatmap; honest reporting when sentiment doesn't help — absent metrics render as `n/a`, never a fake `0.0`, and mock-provider sentiment columns are labeled ℹ️ in the UI.
+- **Quantifies feature contribution** — `POST /api/ablation/run` trains 6 models (3 targets × 2 feature sets) with default params and returns a delta matrix. Frontend `/ablation` renders the heatmap (moving averages alone against momentum and realized volatility added); absent metrics render as `n/a`, never a fake `0.0`.
 - **Optimizes** hyperparameters multi-objectively (NSGA-II via Optuna) and strategy parameters (TPE).
 - **Backtests** both ML models and rule-based strategies with transaction costs and position sizing.
 - **Explains** predictions via SHAP feature importance and vector search across historical cases.
-- **Paper-trades** live with WebSocket price feed, order book, portfolio tracking.
+- **Paper-trades** at the last daily close, with order list, portfolio tracking and a WebSocket stream of simulated ticks around that close.
 - **Observable**: Prometheus metrics, Grafana dashboard, Kafka event stream for per-ticker real-time stats.
 - **Handles time-series properly** — no look-ahead bias, deterministic train/val/test splits by date, Purged K-Fold for event-indexed meta-labels.
 
 ---
 
-## Frontend (React 19 + Tremor + shadcn/ui, dark theme)
+## Frontend (React 19 + shadcn/ui)
 
 | Page | Route | What you can do |
 |------|-------|-----------------|
-| Screener | `/screener` | 10 hot tickers with real Supabase prices, sort by change% or volume, click-through to Dashboard |
+| Screener | `/screener` | 10 large US stocks at their last daily close, 30-day sparkline, sort by change% or volume, click-through to Dashboard |
 | Strength Ranking | `/ranking` | Cross-sectional Top-N strong stocks scored by the xs_strong model — rank, ticker, strength bar, score, percentile; "relative rank, not a price target" disclaimer; **out-of-sample backtest card** (equity curve vs equal-weight universe, net of costs, with an honest short-window caveat) |
-| Dashboard | `/dashboard?ticker=AAPL` | Lightweight Charts K-line + volume, 5-day prediction, Volatility Gauge + 7d signal-quality sparkline, SHAP explain panel, model selector dialog |
+| Dashboard | `/dashboard?ticker=AAPL` | Lightweight Charts K-line with ranges, 5-day direction forecast + SHAP, volatility forecast with its typical error, 7-day signal-quality sparkline, all models trained on the ticker, model selector dialog |
 | Portfolio | `/portfolio` | Whole watchlist scored in one call via the portfolio agent — bullish/neutral/bearish distribution bar, per-ticker P(up), add/remove tickers, one-click into Dashboard |
-| Signal Console | `/signal-console` | Watchlist × 4-strategy matrix of meta-models with AUC + E[R] cells; click a cell to preview latest reliability score, expected R, recommended action and half-Kelly sizing; one-click "Train meta" CTA fires `POST /api/meta-label/train` |
-| Leaderboard | `/leaderboard` | 3 tabs (direction / volatility / meta-label), each a sortable table of active models with primary metric + live 30-day hit rate from `prediction_log` |
-| Ablation | `/ablation` | Run 3 targets × 2 feature sets (ta_basic vs ta_basic + sentiment) with default params, render delta matrix heatmap, summary identifies which target sentiment helps most |
+| Signal Console | `/signal-console` | Watchlist × 3-strategy matrix of meta-models with AUC + E[R] cells; click a cell to preview latest reliability score, expected R, recommended action and half-Kelly sizing; one-click "Train meta" CTA fires `POST /api/meta-label/train` |
+| Leaderboard | `/leaderboard` | 4 tabs (direction / volatility / meta-label / ranking): active models, best first, with their score on unseen data + live 30-day hit rate from `prediction_log` |
+| Ablation | `/ablation` | Run 3 targets × 2 feature sets (moving averages vs + momentum + realized volatility) with default params, delta matrix heatmap, summary says which target gains most |
 | Training | `/training` | Train any of 6 model types, Auto-Optimize (Optuna), 3-tab layout (Train / Runs / Models promote) |
-| Strategy | `/strategy` | 4 strategies (MA cross, RSI, Bollinger, Sentiment) with schema-driven params, signal viz, backtest, Optimize params, **Meta-Label Coverage badge** showing per-strategy meta-model count + best AUC |
-| Trading | `/trading` | Paper-trade with market/limit orders, live WebSocket prices (Zustand store), portfolio P&L, order book; **opt-in meta-label gate** (model dropdown + threshold slider + score preview) blocks low-quality signals and sizes orders by half-Kelly |
-| Explain | `/explain` | SHAP top features + similar historical cases via vector search, graceful fallback when optional deps missing |
+| Strategy | `/strategy` | MA cross, RSI and Bollinger back-tests with schema-driven params (the sentiment strategy is listed, but needs data this deployment does not collect), **Meta-Label Coverage badge** showing per-strategy meta-model count + best AUC |
+| Trading | `/trading` | Paper-trade with market/limit orders, portfolio P&L, order and trade lists, simulated ticks over WebSocket (Zustand store); **opt-in meta-label gate** (model dropdown + threshold slider + score preview) blocks low-quality signals and sizes orders by half-Kelly |
+| Explain | `/explain` | What pushed the latest forecast up or down (SHAP), and what the model looks at overall |
 
-Frontend stack: **React 19 + Vite + Tailwind v3 + Tremor** (charts/KPI) **+ shadcn/ui** (Radix primitives) **+ Lightweight Charts v4 + TanStack Query v5 + Zustand + react-hook-form + zod + Geist fonts + Vitest**. Page-level code splitting via `React.lazy()` keeps first-screen JS under 340KB.
+Frontend stack: **React 19 + Vite + Tailwind v3 + shadcn/ui** (Radix primitives) **+ Lightweight Charts v4 + TanStack Query v5 + Zustand + react-hook-form + zod + Geist fonts + Vitest**. Page-level code splitting via `React.lazy()` keeps the first screen at about 150 KB of JS (gzipped).
+
+**When the API is asleep** the site answers from `public/snapshot.json`: 337 real responses recorded by `scripts/build_demo_snapshot.py`. The front-end tests render every page from that file, so a field a page reads by the wrong name fails the build.
 
 ---
 
@@ -98,9 +100,9 @@ Frontend stack: **React 19 + Vite + Tailwind v3 + Tremor** (charts/KPI) **+ shad
 | Live accuracy | **Real** — every `/predict*` call writes to `prediction_log`; `GET /models/{id}/accuracy` resolves outcomes once the horizon passes |
 | Training & CV | **Real** — chronological splits (no look-ahead), Purged K-Fold + embargo for event-indexed meta-labels |
 | Cross-sectional ranking | **Real** — Rank IC ~0.05 / precision@30% ~0.37 on 527 S&P names, survivorship-corrected point-in-time universe; an honest mid-tier edge, reported not inflated (sells the tool, not the signal) |
-| News sentiment | **Mock provider in this build** — labeled ℹ️ in the Ablation UI; its deltas measure pipeline wiring, not news alpha |
-| Paper trading | Virtual money only |
-| Hosting | Free tiers (Render + Vercel + Supabase) — first request after idle takes ~30s to wake; the UI says so instead of looking broken |
+| News sentiment | **Not collected in this deployment** — the pipeline exists, the site shows nothing that depends on it |
+| Paper trading | Virtual money at the last daily close; the streamed ticks are simulated around it |
+| Hosting | Free tiers (Render + Vercel + Supabase) that sleep — the site then shows recorded API answers with their date instead of looking broken |
 
 ---
 
@@ -142,12 +144,12 @@ Full OpenAPI docs: [https://quant-ai-qzrg.onrender.com/docs](https://quant-ai-qz
 | Job queue | SQS / Redis / in-memory (pluggable) |
 | Artifact storage | Local / Supabase / S3 (pluggable) |
 | Observability | Prometheus metrics (`/metrics`) + Grafana dashboard |
-| Frontend UI kit | Tremor + shadcn/ui (built on Radix) + Lightweight Charts v4 |
+| Frontend UI kit | shadcn/ui (built on Radix) + Lightweight Charts v4 |
 | Frontend | React 19, Vite, Tailwind CSS v3, React Router v7 |
 | Frontend state | TanStack Query v5 (server state) + Zustand (WebSocket live store) |
 | Frontend forms | react-hook-form + zod |
 | Frontend fonts | Geist + Geist Mono (@font-face woff2) |
-| Frontend tests | Vitest + @testing-library/react (90 tests: pages, features, api hooks) |
+| Frontend tests | Vitest + @testing-library/react (125 tests: pages, features, api hooks, and every page rendered from recorded API answers) |
 | Container | Docker (multi-stage, separate api + consumer images) |
 | Orchestration | Kubernetes (manifests in `k8s/`) + Horizontal Pod Autoscaler |
 | CI | GitHub Actions (unit + contract + frontend test + docker build + post-deploy health check + keep-alive cron) |
@@ -159,7 +161,7 @@ Full OpenAPI docs: [https://quant-ai-qzrg.onrender.com/docs](https://quant-ai-qz
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
-│     React 19 + Tremor + shadcn/ui + Lightweight Charts (Vercel CDN)      │
+│     React 19 + shadcn/ui + Lightweight Charts (Vercel CDN)               │
 │   Screener · Dashboard · Training · Strategy · Trading · Explain         │
 │   lazy-loaded pages · TanStack Query cache · Zustand WS live store       │
 └───────────────────────────────┬─────────────────────────────────────────┘
@@ -293,25 +295,21 @@ python -m scripts.backfill_prices
 
 ## Performance optimizations
 
-Frontend first-screen load went from ~4 seconds (cold Render + 710KB JS + full 500KB payload) down to <1.5s (warm Render + 335KB JS + 8KB payload):
-
 | Fix | Technique | Impact |
 |-----|-----------|--------|
-| Render cold-start | `.github/workflows/keepalive.yml` cron `*/10 * * * *` pings `/health` | no more 30s cold-start on free tier |
-| First-screen JS | `React.lazy()` + `<Suspense>` per page, 6 route-level chunks | 710KB → 335KB (-53%) |
-| Screener payload | `useMarket(ticker, lookback=5)` — only need last 2 closes for %change | 500KB → 8KB (-98%) per screener load |
-
-See `quant-ai-ui/src/api/queries.js` (`normalizeMarket` + `useScreenerTickers`) and `quant-ai-ui/src/app/router.jsx` (lazy routes).
+| Cold start | `.github/workflows/keepalive.yml` pings the backend every 10 minutes; if it sleeps anyway, recorded answers after 2.5 s (`src/api/server.js`) | no spinner for a minute |
+| First-screen JS | `React.lazy()` + `<Suspense>` per page | every page loads only its own code |
+| Screener payload | 30 daily bars per ticker instead of the whole history | 500KB → about 35KB per screener load |
 
 ---
 
 ## Testing
 
 ```bash
-# Backend — 472 tests (unit + integration + contract)
+# Backend — 575 tests (unit + integration + contract)
 pytest tests/
 
-# Frontend — 90 tests
+# Frontend — 125 tests
 cd quant-ai-ui && npx vitest run
 
 # Ruff lint
@@ -379,7 +377,7 @@ quant-ai/
 ├── observability/            # Prometheus + Grafana configs + dashboard
 ├── docs/                     # Architecture + specs + implementation plans
 ├── scripts/                  # Helper scripts
-├── tests/                    # 472 backend tests (unit + integration + contract)
+├── tests/                    # 575 backend tests (unit + integration + contract)
 ├── docker-compose.yml        # Full local stack
 ├── Dockerfile                # Multi-stage API image
 ├── Dockerfile.consumer       # Events consumer image
